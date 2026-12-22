@@ -1,10 +1,12 @@
 # YoriCamera
 
-Android スマートフォンを **USB デバッグ（ADB）経由** で Linux PC の仮想 Web カメラ（`v4l2loopback`）として利用する、完全無料・透かしなし・オフライン完結のカメラアプリです。
+Android スマートフォンを **USB デバッグ（ADB）経由** で Linux PC（`v4l2loopback`）および Windows 11 PC（Media Foundation ネイティブ仮想カメラ）の仮想 Web カメラとして利用する、完全無料・透かしなし・オフライン完結のカメラアプリです。
 
 - **プライバシー重視**: Android 側は `LocalServerSocket("yoricamera_video")` のみを使用し、`INTERNET` 権限を一切要求しません。
-- **低遅延パイプライン**: `Camera2` → `MediaCodec`（H.264 ゼロコピー Surface）→ USB ADB → `libavcodec`（`AV_CODEC_FLAG_LOW_DELAY`）→ `v4l2loopback`（`V4L2_PIX_FMT_YUV420`）。
-- **堅牢な自動復帰**: PC CLI が起動・再接続時に自動で `adb forward` を実行し、ケーブル抜き差しやアプリ再起動・OBS/Discord 接続中の再接続から自動復帰します。
+- **低遅延パイプライン**:
+  - **Linux**: `Camera2` → `MediaCodec`（H.264 ゼロコピー Surface）→ USB ADB → `libavcodec`（`AV_CODEC_FLAG_LOW_DELAY`）→ `v4l2loopback`（`V4L2_PIX_FMT_YUV420`）
+  - **Windows 11**: `Camera2` → `MediaCodec` → USB ADB → Windows 標準 `CLSID_MSH264DecoderMFT`（低遅延 NV12 デコード・外部 FFmpeg 不要）→ `MFCreateVirtualCamera` / Windows FrameServer（OBS / Discord / Windows カメラ / ブラウザ全対応・ドライバ不要）
+- **堅牢な自動復帰**: PC CLI が起動・再接続時に自動で `adb forward` を実行し、ケーブル抜き差しやアプリ再起動・OBS/Discord 接続中の再接続・解像度/レンズ切替から暗転なしで自動復帰します。
 
 ---
 
@@ -12,6 +14,7 @@ Android スマートフォンを **USB デバッグ（ADB）経由** で Linux P
 
 - [`android/`](android/) — Android アプリ（Kotlin 2.x / Jetpack Compose / `minSdk = 24`）
 - [`pc/`](pc/) — Linux PC CLI（Zig `0.17.1` + 外部公式 `translate-c` + `libavcodec`/`libavutil`/`libswscale`）
+- [`win/`](win/) — Windows 11 仮想カメラ COM DLL + CLI（Zig `0.17.1` + Windows 11 `MFCreateVirtualCamera` + 標準 H.264 MFT・外部 DLL 不要）
 - [`docs/SPEC.md`](docs/SPEC.md) — 要件・MVP 範囲・UI レイアウト仕様
 - [`docs/protocol.md`](docs/protocol.md) — 通信プロトコル仕様（Single Source of Truth）
 - [`DESIGN.md`](DESIGN.md) — Android UI デザインシステム
@@ -93,7 +96,55 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ---
 
-## CLI オプション
+## クイックスタート（Windows 11）
+
+Windows 11（Build 22000 以降）標準の `MFCreateVirtualCamera` と Microsoft H.264 MFT デコーダを使用するため、**サードパーティ製ドライバ・テスト署名・FFmpeg DLL はすべて不要** です。Android アプリ（APK）は Linux 版と完全共通です。
+
+### 1. ビルド（Zig `0.17.1` — Linux からのクロスビルドにも対応）
+```bash
+cd win
+zig build test
+zig build -Doptimize=ReleaseFast
+```
+`win/zig-out/bin/` に以下が生成されます（どちらも Windows 標準 DLL のみに依存）:
+- `YoriCameraVcam.dll`（Windows 11 FrameServer 用仮想カメラ COM DLL）
+- `yoricamera.exe`（Windows 11 CLI）
+
+### 2. インストール（初回のみ管理者 PowerShell）
+`YoriCameraVcam.dll`、`yoricamera.exe`、`win/install.ps1`、`win/uninstall.ps1` を同じフォルダに置き、管理者 PowerShell で実行します:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+これにより `C:\Program Files\YoriCamera\` へコピーされ、`regsvr32 /s` による COM 登録とシステム `PATH` への追加が完了します。アンインストール時は `uninstall.ps1` を管理者 PowerShell で実行してください。
+
+> **ADB について**: `adb.exe` は `PATH`、`C:\ADB\adb.exe`、`%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe` から自動検出されます（明示指定する場合は `--adb <path>`）。
+
+### 3. 配信開始（通常権限の PowerShell / コマンドプロンプトで OK）
+1. Android を USB デバッグ有効で PC に接続し、**YoriCamera** アプリを起動します。
+2. 新しいターミナルを開き、以下を実行したままにします（実行に管理者権限は不要です）:
+   ```powershell
+   yoricamera --verbose
+   ```
+3. Windows カメラアプリ / OBS Studio / Discord / Chrome・Edge 等で **`YoriCamera (Windows 仮想カメラ)`** を選択します。終了時は `Ctrl+C` で仮想カメラ登録も自動でクリーンアップされます。
+
+### Windows 11 CLI オプション
+```text
+yoricamera.exe [options]
+  -p, --port <PORT>       ADB forward 用のローカル TCP ポート（既定: 12345）
+  -s, --serial <SERIAL>   複数端末接続時の ADB デバイスシリアル
+      --width <W>         出力キャンバス幅（偶数・既定: 1920）
+      --height <H>        出力キャンバス高さ（偶数・既定: 1080）
+      --name <NAME>       仮想カメラ表示名（既定: YoriCamera）
+      --adb <PATH>        adb.exe のパスを明示指定（既定: 自動検出）
+      --no-adb            `adb forward` を省略し 127.0.0.1:<port> へ直接接続
+      --all-users         全ユーザー向けに仮想カメラを登録（要管理者権限）
+  -v, --verbose           FPS・解像度・回転などの診断ログを表示
+  -h, --help              ヘルプ表示
+```
+
+---
+
+## CLI オプション（Linux）
 
 ```text
 yoricamera [options]

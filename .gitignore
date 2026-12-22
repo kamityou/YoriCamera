@@ -3,10 +3,13 @@
 *~
 *.swp
 
-# Zig (pc/)
+# Zig (pc/ & win/)
 pc/.zig-cache/
 pc/zig-out/
 pc/zig-pkg/
+win/.zig-cache/
+win/zig-out/
+win/zig-pkg/
 
 # Android / Gradle (android/)
 android/.gradle/
