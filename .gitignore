@@ -1,0 +1,24 @@
+# OS / Editor
+.DS_Store
+*~
+*.swp
+
+# Zig (pc/)
+pc/.zig-cache/
+pc/zig-out/
+pc/zig-pkg/
+
+# Android / Gradle (android/)
+android/.gradle/
+android/.idea/
+android/local.properties
+android/build/
+android/app/build/
+android/*.iml
+android/captures/
+android/.cxx/
+android/.externalNativeBuild/
+*.apk
+*.aab
+*.keystore
+*.jks
