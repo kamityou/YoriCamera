@@ -18,33 +18,69 @@ Android スマートフォンを **USB デバッグ（ADB）経由** で Linux P
 
 ---
 
-## クイックスタート（Linux / CachyOS）
+## クイックスタート（Linux）
 
-### 1. 仮想カメラ（`v4l2loopback`）の準備
+> **補足**: `pc/` バイナリはシステムの FFmpeg 共有ライブラリ（`libavcodec` 等）および `glibc` に動的リンクされるため、ディストリビューション（Arch 系 / Debian 系）ごとに実機上でビルドしてください。Android アプリ（APK）は共通でそのまま使えます。
+
+### 1. 依存パッケージと Zig `0.17.1` の導入
+
+#### Arch / CachyOS 系
+```bash
+sudo pacman -S zig ffmpeg android-tools v4l-utils
+```
+※ CachyOS（`linux-cachyos`）は `v4l2loopback` がカーネル標準同梱です。通常の Arch Linux の場合は `v4l2loopback-dkms` と対応カーネルヘッダ（例: `linux-headers`）も導入してください。
+
+#### Debian 13 (Trixie) / Ubuntu 24.04+ 系（実機検証済み）
+```bash
+sudo apt update
+sudo apt install -y \
+  git pkg-config adb android-sdk-platform-tools-common \
+  v4l2loopback-dkms v4l-utils linux-headers-$(uname -r) \
+  libavcodec-dev libavutil-dev libswscale-dev ffmpeg xz-utils
+```
+Zig `0.17.1` は公式ビルドを展開して `PATH` に通します:
+```bash
+curl -fLO https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+tar -xf zig-x86_64-linux-0.17.1.tar.xz
+mkdir -p ~/.local/opt
+mv zig-x86_64-linux-0.17.1 ~/.local/opt/zig-0.17.1
+sudo ln -sfn "$HOME/.local/opt/zig-0.17.1/zig" /usr/local/bin/zig
+zig version
+```
+- **Secure Boot が有効な場合**: `v4l2loopback-dkms` のロードには MOK 登録または Secure Boot 無効化が必要です。
+- **権限エラーが出る場合**: `sudo usermod -aG video,plugdev "$USER"` を実行して再ログインしてください。
+
+### 2. 仮想カメラ（`v4l2loopback`）の準備（Arch / Debian 共通）
 手動ロードする場合:
 ```bash
-pkexec modprobe v4l2loopback video_nr=10 card_label="YoriCamera" exclusive_caps=1
+sudo modprobe v4l2loopback video_nr=10 card_label="YoriCamera" exclusive_caps=1
 ```
 OS 起動時に自動ロードする場合:
-- `/etc/modules-load.d/yoricamera.conf` に `v4l2loopback`
-- `/etc/modprobe.d/yoricamera.conf` に `options v4l2loopback video_nr=10 card_label="YoriCamera" exclusive_caps=1`
+```bash
+echo "v4l2loopback" | sudo tee /etc/modules-load.d/yoricamera.conf
+echo 'options v4l2loopback video_nr=10 card_label="YoriCamera" exclusive_caps=1' | sudo tee /etc/modprobe.d/yoricamera.conf
+```
 
-### 2. PC CLI のビルド・配置（Zig 0.17.1）
+### 3. PC CLI のビルド・配置（Zig 0.17.1）
 ```bash
 cd pc
 zig build test
 zig build -Doptimize=ReleaseFast
+
+# Arch 系（~/.local/bin が PATH にある環境）
 ln -sfn "$PWD/zig-out/bin/yoricamera" ~/.local/bin/yoricamera
+# Debian / Ubuntu 系（全シェル共通の PATH へ配置する場合）
+sudo ln -sfn "$PWD/zig-out/bin/yoricamera" /usr/local/bin/yoricamera
 ```
 
-### 3. Android アプリのビルド・インストール
+### 4. Android アプリのビルド・インストール
 ```bash
 cd android
 ./gradlew testDebugUnitTest assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### 4. 配信開始
+### 5. 配信開始
 1. Android を USB デバッグ有効で PC に接続し、**YoriCamera** アプリを起動します。
 2. PC 側で CLI を起動したままにします:
    ```bash
