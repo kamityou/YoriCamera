@@ -100,9 +100,11 @@ kotlin {
   }
 }
 
-tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
-  doFirst {
-    if (!hasReleaseSigning) {
+class RequireReleaseSigningAction(
+  private val configured: Boolean,
+) : org.gradle.api.Action<org.gradle.api.Task> {
+  override fun execute(task: org.gradle.api.Task) {
+    if (!configured) {
       throw org.gradle.api.GradleException(
         "Release signing is not configured. Set YORICAMERA_KEYSTORE_PATH / YORICAMERA_KEYSTORE_PASSWORD / " +
           "YORICAMERA_KEY_ALIAS (/ YORICAMERA_KEY_PASSWORD) or add yoricamera.storeFile, yoricamera.storePassword, " +
@@ -110,6 +112,12 @@ tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.co
       )
     }
   }
+}
+
+val releaseSigningAction = RequireReleaseSigningAction(hasReleaseSigning)
+
+tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
+  doFirst(releaseSigningAction)
 }
 
 dependencies {
