@@ -4,6 +4,7 @@ mod adb;
 mod backend;
 mod config;
 mod ctrl;
+mod http;
 mod preview;
 mod theme;
 mod tray;

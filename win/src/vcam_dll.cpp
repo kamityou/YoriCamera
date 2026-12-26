@@ -317,7 +317,7 @@ private:
     GUID m_activeSubtype = MFVideoFormat_NV12;
     uint32_t m_activeWidth = 1920;
     uint32_t m_activeHeight = 1080;
-    uint32_t m_activeFps = 30;
+    uint32_t m_activeFps = 60;
 
     // Latest frame received from yoricamera.exe over named pipe
     uint8_t* m_frameBuf = NULL;
@@ -619,10 +619,10 @@ public:
         if (FAILED(hr)) return hr;
 
         IMFMediaType* types[5] = {};
-        hr = CreateVideoMediaType(MFVideoFormat_NV12, 1920, 1080, 30, &types[0]);
-        if (SUCCEEDED(hr)) hr = CreateVideoMediaType(MFVideoFormat_NV12, 1920, 1080, 60, &types[1]);
-        if (SUCCEEDED(hr)) hr = CreateVideoMediaType(MFVideoFormat_NV12, 1280, 720, 30, &types[2]);
-        if (SUCCEEDED(hr)) hr = CreateVideoMediaType(MFVideoFormat_NV12, 1280, 720, 60, &types[3]);
+        hr = CreateVideoMediaType(MFVideoFormat_NV12, 1920, 1080, 60, &types[0]);
+        if (SUCCEEDED(hr)) hr = CreateVideoMediaType(MFVideoFormat_NV12, 1920, 1080, 30, &types[1]);
+        if (SUCCEEDED(hr)) hr = CreateVideoMediaType(MFVideoFormat_NV12, 1280, 720, 60, &types[2]);
+        if (SUCCEEDED(hr)) hr = CreateVideoMediaType(MFVideoFormat_NV12, 1280, 720, 30, &types[3]);
         if (SUCCEEDED(hr)) hr = CreateVideoMediaType(MFVideoFormat_RGB32, 1920, 1080, 30, &types[4]);
 
         if (SUCCEEDED(hr)) {

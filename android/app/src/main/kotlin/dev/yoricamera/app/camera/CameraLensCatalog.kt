@@ -7,7 +7,6 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.StreamConfigurationMap
-import android.media.CamcorderProfile
 import android.media.MediaCodec
 import android.media.MediaRecorder
 import android.os.Build
@@ -18,12 +17,17 @@ import kotlin.math.abs
 
 /**
  * Discovers Front, Back (standard), and optional Wide (physical or logical ultra-wide) lenses
- * along with each lens's real supported resolutions and 30/60 FPS capabilities (both Regular
- * and Constrained High-Speed Video paths for Xiaomi / MediaTek / Qualcomm HALs).
+ * along with each lens's real supported resolutions and 30/60 FPS capabilities:
+ * - Standard Camera2 regular 60fps AE ranges (`REGULAR`)
+ * - MediaTek Dimensity HFPS 60fps vendor session mode (`MTK_HFPS`, e.g. Xiaomi 13T Pro)
+ * - Constrained High-Speed Video 60fps ranges (`HIGH_SPEED`, strictly 58..62fps — never 30-120 preview)
  */
 object CameraLensCatalog {
     private const val TAG = "YoriLensCatalog"
     internal const val FPS_60_MAX_FRAME_DURATION_NS = 18_000_000L // ~55.5+ fps tolerance
+    internal const val MTK_HFPS_MODE_KEY_NAME = "com.mediatek.streamingfeature.hfpsMode"
+    private const val MTK_AVAILABLE_HFPS_MODES_KEY = "com.mediatek.streamingfeature.availableHfpsModes"
+    private const val MTK_AVAILABLE_HFPS_MAX_RES_KEY = "com.mediatek.streamingfeature.availableHfpsMaxResolutions"
 
     internal data class FpsPair(val lower: Int, val upper: Int)
 
@@ -37,6 +41,9 @@ object CameraLensCatalog {
         val zoomRatioRange: Range<Float>?,
         val supportsConstrainedHighSpeed: Boolean,
         val requiresSessionReconfigForFps: Boolean,
+        val mtkHfpsModes: IntArray?,
+        val mtkHfpsMaxResolutions: IntArray?,
+        val hasMtkHfpsSessionKey: Boolean,
     )
 
     fun discover(cameraManager: CameraManager): List<LensOption> {
@@ -81,13 +88,20 @@ object CameraLensCatalog {
                     CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO,
                 ) == true
 
-                val requiresSessionReconfig = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    chars.availableSessionKeys?.any {
-                        it.name == CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE.name
-                    } == true
+                val sessionKeys = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    chars.availableSessionKeys.orEmpty()
                 } else {
-                    false
+                    emptyList()
                 }
+                val requiresSessionReconfig = sessionKeys.any {
+                    it.name == CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE.name
+                }
+                val hasMtkHfpsSessionKey = sessionKeys.any {
+                    it.name == MTK_HFPS_MODE_KEY_NAME
+                }
+
+                val mtkModes = readVendorIntArray(chars, MTK_AVAILABLE_HFPS_MODES_KEY)
+                val mtkMaxRes = readVendorIntArray(chars, MTK_AVAILABLE_HFPS_MAX_RES_KEY)
 
                 val hsSizesDesc = if (supportsHighSpeed) {
                     try {
@@ -101,7 +115,9 @@ object CameraLensCatalog {
 
                 Log.i(
                     TAG,
-                    "Camera id=$id facing=$facing aeRanges=$fpsRanges hsSizes=[$hsSizesDesc] sessionKeyFps=$requiresSessionReconfig",
+                    "Camera id=$id facing=$facing aeRanges=$fpsRanges hsSizes=[$hsSizesDesc] " +
+                        "sessionKeyFps=$requiresSessionReconfig mtkHfpsKey=$hasMtkHfpsSessionKey " +
+                        "mtkModes=${mtkModes?.contentToString()} mtkMaxRes=${mtkMaxRes?.contentToString()}",
                 )
 
                 candidates.add(
@@ -115,6 +131,9 @@ object CameraLensCatalog {
                         zoomRatioRange = zoomRange,
                         supportsConstrainedHighSpeed = supportsHighSpeed,
                         requiresSessionReconfigForFps = requiresSessionReconfig,
+                        mtkHfpsModes = mtkModes,
+                        mtkHfpsMaxResolutions = mtkMaxRes,
+                        hasMtkHfpsSessionKey = hasMtkHfpsSessionKey,
                     ),
                 )
             } catch (e: Exception) {
@@ -159,13 +178,45 @@ object CameraLensCatalog {
             "Discovered lenses: " + result.joinToString { lens ->
                 val capSummary = lens.supportedResolutions.joinToString { r ->
                     val caps = lens.fpsCapabilitiesByResolution[r].orEmpty()
-                        .joinToString("/") { c -> "${c.fps}(${c.mode.name.first()}:${c.minFps}-${c.maxFps})" }
+                        .joinToString("/") { c -> "${c.fps}(${c.mode.name}:${c.minFps}-${c.maxFps})" }
                     "${r.label}=[$caps]"
                 }
                 "${lens.type}(id=${lens.cameraId}, sensor=${lens.sensorOrientation}, wideZoom=${lens.wideZoomRatio}, $capSummary)"
             },
         )
         return result
+    }
+
+    private fun readVendorIntArray(chars: CameraCharacteristics, keyName: String): IntArray? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return try {
+            val key = CameraCharacteristics.Key(keyName, IntArray::class.java)
+            chars.get(key)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun mtkHfpsSupports60(
+        modes: IntArray?,
+        maxResolutions: IntArray?,
+        hasSessionKey: Boolean,
+        width: Int,
+        height: Int,
+    ): Boolean {
+        if (!hasSessionKey || modes == null || maxResolutions == null) return false
+        if (!modes.contains(1)) return false
+        var i = 0
+        while (i + 2 < maxResolutions.size) {
+            val maxW = maxResolutions[i]
+            val maxH = maxResolutions[i + 1]
+            val maxFps = maxResolutions[i + 2]
+            if (maxW >= width && maxH >= height && maxFps >= 60) {
+                return true
+            }
+            i += 3
+        }
+        return false
     }
 
     private fun buildLensOption(
@@ -201,12 +252,23 @@ object CameraLensCatalog {
             )
         }
 
+        val isLogicalWide = wideZoomRatio != null
         val regularPairs = candidate.fpsRanges.map { FpsPair(it.lower, it.upper) }
         val capsByRes = resolutions.associateWith { res ->
             val size = Size(res.width, res.height)
             val minDurationNs = queryMinFrameDurationNs(candidate.map, size)
-            val highSpeedPairs = queryHighSpeedRangesForSize(candidate, size)
-            val camcorderHighSpeed60 = hasCamcorderHighSpeed60(candidate.cameraId, res.width, res.height)
+            val highSpeedPairs = if (isLogicalWide) emptyList() else queryHighSpeedRangesForSize(candidate, size)
+            val mtkHfps60 = if (isLogicalWide) {
+                false
+            } else {
+                mtkHfpsSupports60(
+                    modes = candidate.mtkHfpsModes,
+                    maxResolutions = candidate.mtkHfpsMaxResolutions,
+                    hasSessionKey = candidate.hasMtkHfpsSessionKey,
+                    width = res.width,
+                    height = res.height,
+                )
+            }
 
             resolveFpsCapabilities(
                 width = res.width,
@@ -214,7 +276,8 @@ object CameraLensCatalog {
                 regularFpsRanges = regularPairs,
                 minFrameDurationNs = minDurationNs,
                 highSpeedFpsRangesForSize = highSpeedPairs,
-                hasCamcorderHighSpeed60 = camcorderHighSpeed60,
+                supportsMtkHfps60 = mtkHfps60,
+                isLogicalWide = isLogicalWide,
             )
         }
 
@@ -269,35 +332,19 @@ object CameraLensCatalog {
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun hasCamcorderHighSpeed60(cameraId: String, width: Int, height: Int): Boolean {
-        val idInt = cameraId.toIntOrNull() ?: return false
-        val quality = when {
-            width == 1920 && height == 1080 -> CamcorderProfile.QUALITY_HIGH_SPEED_1080P
-            width == 1280 && height == 720 -> CamcorderProfile.QUALITY_HIGH_SPEED_720P
-            else -> return false
-        }
-        return try {
-            if (!CamcorderProfile.hasProfile(idInt, quality)) return false
-            val profile = CamcorderProfile.get(idInt, quality)
-            profile != null &&
-                profile.videoFrameWidth == width &&
-                profile.videoFrameHeight == height &&
-                profile.videoFrameRate >= 60
-        } catch (_: Exception) {
-            false
-        }
-    }
-
     /**
      * Pure-Kotlin 30/60fps capability resolver (unit-tested on JVM).
      *
-     * Resolution priority for 60fps:
-     * 1. Regular AE FPS range includes 60fps AND minFrameDuration <= 18ms (or 0) -> REGULAR.
-     * 2. Constrained High-Speed Video supports this exact size at 60fps -> HIGH_SPEED.
-     * 3. Regular AE FPS range includes 60fps at <= 1080p even when minFrameDuration conservatively
-     *    reports 33ms (common on Xiaomi / MediaTek HALs) -> REGULAR.
-     * 4. CamcorderProfile QUALITY_HIGH_SPEED_1080P/720P reports >= 60fps -> REGULAR fallback.
+     * Priority for 60fps:
+     * 1. Real regular AE range in 58..62fps AND minFrameDuration <= 18ms (or 0) -> REGULAR.
+     * 2. Non-logical-wide lens advertising MediaTek HFPS 60fps mode (`hfpsMode=1`) -> MTK_HFPS.
+     * 3. Non-logical-wide lens with Constrained High-Speed range strictly in 58..62fps
+     *    (explicitly rejects [30, 120] / [30, 240] slow-motion 30fps preview ranges!) -> HIGH_SPEED.
+     * 4. Real regular AE range in 58..62fps at <= 1080p when minFrameDuration conservatively
+     *    reports 33ms -> REGULAR.
+     *
+     * Logical ultra-wide lenses (`isLogicalWide = true`) never use MTK_HFPS or HIGH_SPEED so
+     * multi-camera `CONTROL_ZOOM_RATIO < 1.0` switching stays 100% reliable.
      */
     internal fun resolveFpsCapabilities(
         width: Int,
@@ -305,7 +352,8 @@ object CameraLensCatalog {
         regularFpsRanges: List<FpsPair>,
         minFrameDurationNs: Long,
         highSpeedFpsRangesForSize: List<FpsPair>,
-        hasCamcorderHighSpeed60: Boolean,
+        supportsMtkHfps60: Boolean,
+        isLogicalWide: Boolean = false,
     ): List<FpsCapability> {
         val best30 = selectBestFpsPair(regularFpsRanges, 30)
         val out = mutableListOf(
@@ -317,8 +365,13 @@ object CameraLensCatalog {
             ),
         )
 
-        val regular60Candidates = regularFpsRanges.filter { it.upper >= 58 }
-        val highSpeed60Candidates = highSpeedFpsRangesForSize.filter { it.upper >= 58 }
+        val regular60Candidates = regularFpsRanges.filter { it.upper in 58..62 }
+        // Strictly match true 60fps high-speed ranges (e.g. [60, 60] or [30, 60]), NEVER [30, 120] / [30, 240]!
+        val highSpeed60Candidates = if (isLogicalWide) {
+            emptyList()
+        } else {
+            highSpeedFpsRangesForSize.filter { it.upper in 58..62 }
+        }
         val minDurationAllows60 = minFrameDurationNs == 0L || minFrameDurationNs <= FPS_60_MAX_FRAME_DURATION_NS
         val isStandardVideoSize = width <= 1920 && height <= 1080
 
@@ -327,6 +380,9 @@ object CameraLensCatalog {
                 val chosen = selectBestFpsPair(regular60Candidates, 60)
                 FpsCapability(60, chosen.lower, chosen.upper, FpsStreamMode.REGULAR)
             }
+            !isLogicalWide && supportsMtkHfps60 -> {
+                FpsCapability(60, 60, 60, FpsStreamMode.MTK_HFPS)
+            }
             highSpeed60Candidates.isNotEmpty() -> {
                 val chosen = selectBestFpsPair(highSpeed60Candidates, 60)
                 FpsCapability(60, chosen.lower, chosen.upper, FpsStreamMode.HIGH_SPEED)
@@ -334,9 +390,6 @@ object CameraLensCatalog {
             regular60Candidates.isNotEmpty() && isStandardVideoSize -> {
                 val chosen = selectBestFpsPair(regular60Candidates, 60)
                 FpsCapability(60, chosen.lower, chosen.upper, FpsStreamMode.REGULAR)
-            }
-            hasCamcorderHighSpeed60 && isStandardVideoSize -> {
-                FpsCapability(60, 60, 60, FpsStreamMode.REGULAR)
             }
             else -> null
         }

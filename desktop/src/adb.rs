@@ -186,7 +186,9 @@ pub fn auto_install_platform_tools() -> Result<PathBuf, String> {
     fs::create_dir_all(parent_dir)
         .map_err(|e| format!("フォルダ作成に失敗しました: {e}"))?;
 
-    let resp = ureq::get(PLATFORM_TOOLS_URL)
+    let agent = crate::http::build_agent()?;
+    let resp = agent
+        .get(PLATFORM_TOOLS_URL)
         .set("User-Agent", concat!("YoriCamera/", env!("CARGO_PKG_VERSION")))
         .call()
         .map_err(|e| format!("Google Platform-Tools のダウンロードに失敗しました: {e}"))?;

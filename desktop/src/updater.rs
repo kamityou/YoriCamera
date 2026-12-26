@@ -1,4 +1,5 @@
 use crate::adb;
+use crate::http;
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -173,7 +174,9 @@ fn select_latest_update(
 }
 
 pub fn check_for_updates(include_prerelease: bool) -> Result<Option<UpdateInfo>, String> {
-    let resp = ureq::get(GITHUB_RELEASES_API)
+    let agent = http::build_agent()?;
+    let resp = agent
+        .get(GITHUB_RELEASES_API)
         .set("User-Agent", concat!("YoriCamera/", env!("CARGO_PKG_VERSION")))
         .set("Accept", "application/vnd.github+json")
         .call()
@@ -194,7 +197,9 @@ pub fn check_for_updates(include_prerelease: bool) -> Result<Option<UpdateInfo>,
 }
 
 fn download_bytes(url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let resp = ureq::get(url)
+    let agent = http::build_agent()?;
+    let resp = agent
+        .get(url)
         .set("User-Agent", concat!("YoriCamera/", env!("CARGO_PKG_VERSION")))
         .call()
         .map_err(|e| format!("ダウンロードに失敗しました: {e}"))?;

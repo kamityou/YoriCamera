@@ -978,7 +978,7 @@ extern "C" YoriH264Decoder* yori_h264_decoder_create(char* err_buf, size_t err_b
         inType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
         inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
         MFSetAttributeSize(inType, MF_MT_FRAME_SIZE, 1920, 1080);
-        MFSetAttributeRatio(inType, MF_MT_FRAME_RATE, 30, 1);
+        MFSetAttributeRatio(inType, MF_MT_FRAME_RATE, 60, 1);
         hr = dec->mft->SetInputType(0, inType, 0);
         inType->Release();
     }

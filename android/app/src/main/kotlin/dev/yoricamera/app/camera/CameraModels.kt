@@ -28,6 +28,7 @@ enum class BitratePreset(val bps: Int, val label: String, val shortLabel: String
 
 enum class FpsStreamMode {
     REGULAR,
+    MTK_HFPS,
     HIGH_SPEED,
 }
 

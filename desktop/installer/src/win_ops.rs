@@ -315,7 +315,15 @@ pub fn has_existing_adb(install_dir: &Path) -> bool {
 }
 
 pub fn download_and_install_adb(install_dir: &Path) -> Result<PathBuf, String> {
-    let resp = ureq::get(PLATFORM_TOOLS_WIN_URL)
+    let tls = native_tls::TlsConnector::new()
+        .map_err(|e| format!("Windows TLS (SChannel) 初期化失敗: {e}"))?;
+    let agent = ureq::AgentBuilder::new()
+        .tls_connector(std::sync::Arc::new(tls))
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(60))
+        .build();
+    let resp = agent
+        .get(PLATFORM_TOOLS_WIN_URL)
         .set("User-Agent", concat!("YoriCamera-Setup/", env!("CARGO_PKG_VERSION")))
         .call()
         .map_err(|e| format!("Google Platform-Tools の取得に失敗しました: {e}"))?;

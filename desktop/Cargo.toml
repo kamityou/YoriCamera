@@ -1,6 +1,6 @@
 [package]
 name = "yoricamera-gui"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "YoriCamera native cross-platform desktop GUI (Linux & Windows 11)"
 license = "MIT"
