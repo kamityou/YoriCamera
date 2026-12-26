@@ -46,8 +46,10 @@
 | プラットフォーム | ファイル名 | 内容 |
 | --- | --- | --- |
 | **Windows 11 (x64)** | `YoriCamera-Setup-vX.Y.Z-x86_64.exe` | 単一 `.exe` インストーラー（GUI・CLI・仮想カメラ DLL・アンインストーラー同梱） |
+| **Debian 13 / Ubuntu 24.04 (x64)** | `yoricamera_X.Y.Z_debian13_amd64.deb`<br />`yoricamera_X.Y.Z_ubuntu2404_amd64.deb` | ネイティブ `.deb` パッケージ（`apt` で依存解決・`v4l2loopback` 設定・アイコン・GUI/CLI を一括導入） |
+| **Arch / CachyOS (x64)** | [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) | ソースビルド型 `PKGBUILD`（`makepkg -si` で `pacman` 管理導入・AUR 対応） |
 | **Android (7.0+ / API 24+)** | `YoriCamera-vX.Y.Z-android-debug.apk` | Linux / Windows 11 共通 Android アプリ |
-| **Linux (x86_64)** | `YoriCamera-vX.Y.Z-linux-x86_64.tar.gz` | Linux PC CLI / GUI ビルド済みアーカイブ |
+| **Linux 汎用 (x86_64)** | `YoriCamera-vX.Y.Z-linux-x86_64.tar.gz` | Linux PC CLI / GUI ビルド済みアーカイブ |
 | **検証用ハッシュ** | `SHA256SUMS.txt` | 配布ファイルの SHA-256 チェックサム（GUI 自動更新でも検証） |
 
 ### 動作確認済み環境
@@ -68,6 +70,8 @@
 - [`win/`](win/) — Windows 11 仮想カメラ COM DLL + CLI（Zig `0.17.1` + Windows 11 `MFCreateVirtualCamera` + 標準 H.264 MFT・外部 DLL 不要）
 - [`desktop/`](desktop/) — PC ネイティブ GUI アプリ（Rust + `iced` 0.14 / Linux & Windows 11 共通・ライブプレビュー・トレイ常駐・USB 自動接続・リモート操作 `yoricamera_ctrl`・自動更新）
 - [`desktop/installer/`](desktop/installer/) — Windows 11 単一 `.exe` SFX インストーラー（Rust 純 Win32 / UAC `requireAdministrator` / `FrameServer` 自動制御）
+- [`packaging/`](packaging/) — Linux ネイティブパッケージ定義（`arch/PKGBUILD`・`deb/build-deb.sh`・`common/` `v4l2loopback` 設定）
+- [`.github/workflows/release-linux.yml`](.github/workflows/release-linux.yml) — GitHub Releases 公開時に Debian 13 / Ubuntu 24.04 `.deb` を自動ビルド・添付するワークフロー
 - [`assets/`](assets/) — 共通アプリアイコン（`yoricamera-256.png` / `yoricamera.ico`）
 - [`docs/SPEC.md`](docs/SPEC.md) — 要件・MVP 範囲・UI レイアウト仕様
 - [`docs/protocol.md`](docs/protocol.md) — 通信プロトコル仕様（Single Source of Truth）
@@ -140,70 +144,44 @@ yoricamera.exe [options]
 
 ## クイックスタート（Linux）
 
-> **補足**: `pc/` バイナリはシステムの FFmpeg 共有ライブラリ（`libavcodec` 等）および `glibc` に動的リンクされます。環境差で起動できない場合は、各ディストリビューション（Arch 系 / Debian 系）実機上でソースからビルドしてください。Android アプリ（APK）は共通でそのまま使えます。
+### 1. パッケージでインストール（推奨・ネイティブ方式）
 
-### 1. 依存パッケージと Zig `0.17.1` の導入
-
-#### Arch / CachyOS 系
+#### Debian 13 (Trixie) / Ubuntu 24.04+ 系（`.deb` パッケージ）
+[GitHub Releases](https://github.com/kamityou/YoriCamera/releases/latest) から環境に合った `.deb`（`debian13` または `ubuntu2404`）をダウンロードし、`apt` で導入します:
 ```bash
-sudo pacman -S zig ffmpeg android-tools v4l-utils
+sudo apt install ./yoricamera_*_debian13_amd64.deb
+# Ubuntu 24.04 の場合:
+# sudo apt install ./yoricamera_*_ubuntu2404_amd64.deb
 ```
-※ CachyOS（`linux-cachyos`）は `v4l2loopback` がカーネル標準同梱です。通常の Arch Linux の場合は `v4l2loopback-dkms` と対応カーネルヘッダ（例: `linux-headers`）も導入してください。
-
-#### Debian 13 (Trixie) / Ubuntu 24.04+ 系（実機検証済み）
-```bash
-sudo apt update
-sudo apt install -y \
-  git pkg-config adb android-sdk-platform-tools-common \
-  v4l2loopback-dkms v4l-utils linux-headers-$(uname -r) \
-  libavcodec-dev libavutil-dev libswscale-dev ffmpeg xz-utils
-```
-Zig `0.17.1` は公式ビルドを展開して `PATH` に通します:
-```bash
-curl -fLO https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
-tar -xf zig-x86_64-linux-0.17.1.tar.xz
-mkdir -p ~/.local/opt
-mv zig-x86_64-linux-0.17.1 ~/.local/opt/zig-0.17.1
-sudo ln -sfn "$HOME/.local/opt/zig-0.17.1/zig" /usr/local/bin/zig
-zig version
-```
+- `yoricamera-gui`・`yoricamera`・アイコン・デスクトップエントリ・`/usr/lib/modules-load.d/yoricamera.conf`・`/usr/lib/modprobe.d/yoricamera.conf` が自動配置され、`adb`・`v4l2loopback-dkms`・`v4l-utils`・FFmpeg 依存も自動で入ります。
+- 以後のアップデートは GUI の **「更新を確認」→「アップデート」**（`pkexec apt-get install -y` によるネイティブ更新）または新しい `.deb` の `sudo apt install` で行えます。
 - **Secure Boot が有効な場合**: `v4l2loopback-dkms` のロードには MOK 登録または Secure Boot 無効化が必要です。
 - **権限エラーが出る場合**: `sudo usermod -aG video,plugdev "$USER"` を実行して再ログインしてください。
 
-### 2. 仮想カメラ（`v4l2loopback`）の準備（Arch / Debian 共通）
-手動ロードする場合:
+#### Arch / CachyOS 系（`PKGBUILD` / `makepkg`）
 ```bash
-sudo modprobe v4l2loopback video_nr=10 card_label="YoriCamera" exclusive_caps=1
+git clone https://github.com/kamityou/YoriCamera.git
+cd YoriCamera
+# タグ済みリリースを AUR 形式でビルド・導入する場合:
+cd packaging/arch && makepkg -si
+# ローカル作業ツリーから直接 .pkg.tar.zst をビルド・導入する場合:
+# ./packaging/arch/build-local.sh --install
 ```
-OS 起動時に自動ロードする場合:
-```bash
-echo "v4l2loopback" | sudo tee /etc/modules-load.d/yoricamera.conf
-echo 'options v4l2loopback video_nr=10 card_label="YoriCamera" exclusive_caps=1' | sudo tee /etc/modprobe.d/yoricamera.conf
-```
+- `pacman` 管理下に `/usr/bin/yoricamera-gui`・`/usr/bin/yoricamera`・アイコン・`.desktop`・`v4l2loopback` 自動ロード設定が導入されます。
+- CachyOS（`linux-cachyos`）は `v4l2loopback` がカーネル標準同梱です。通常の Arch Linux の場合は `v4l2loopback-dkms` と対応カーネルヘッダ（例: `linux-headers`）も導入してください。
+- アンインストールは `sudo pacman -Rns yoricamera` で綺麗に戻せます。
 
-### 3. PC CLI のビルド・配置（Zig `0.17.1`）
-```bash
-cd pc
-zig build test
-zig build -Doptimize=ReleaseFast
-
-# Arch 系（~/.local/bin が PATH にある環境）
-ln -sfn "$PWD/zig-out/bin/yoricamera" ~/.local/bin/yoricamera
-# Debian / Ubuntu 系（全シェル共通の PATH へ配置する場合）
-sudo ln -sfn "$PWD/zig-out/bin/yoricamera" /usr/local/bin/yoricamera
-```
-
-### 4. Android アプリのビルド・インストール
-ビルド済みを使う場合は [GitHub Releases](https://github.com/kamityou/YoriCamera/releases/latest) から `YoriCamera-vX.Y.Z-android-debug.apk` を取得し、`adb install -r` で導入できます。ソースからビルドする場合:
+### 2. Android アプリのインストール
+[GitHub Releases](https://github.com/kamityou/YoriCamera/releases/latest) から `YoriCamera-vX.Y.Z-android-debug.apk` を取得し、`adb install -r`（または PC GUI 内の更新機能）で導入します。ソースからビルドする場合:
 ```bash
 cd android
 ./gradlew testDebugUnitTest assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### 5. 配信開始
+### 3. 配信開始
 1. Android を USB デバッグ有効で PC に接続し、**YoriCamera** アプリを起動します。
-2. PC 側で `yoricamera-gui`（GUI）または CLI を起動したままにします:
+2. アプリメニューから **YoriCamera**（`yoricamera-gui`）を起動するか、CLI を直接実行します:
    ```bash
    yoricamera --device /dev/video10 --port 12345 --verbose
    ```
@@ -222,6 +200,47 @@ yoricamera [options]
   --help, -h          ヘルプ表示
 ```
 
+### 開発者向け: Linux ソースからの手動ビルド & パッケージ生成
+
+#### Arch / CachyOS 系 依存パッケージ
+```bash
+sudo pacman -S zig rust ffmpeg android-tools v4l-utils
+```
+
+#### Debian 13 (Trixie) / Ubuntu 24.04+ 系 依存パッケージ（実機検証済み）
+```bash
+sudo apt update
+sudo apt install -y \
+  git pkg-config build-essential dpkg-dev adb android-sdk-platform-tools-common \
+  v4l2loopback-dkms v4l-utils linux-headers-$(uname -r) \
+  libavcodec-dev libavutil-dev libswscale-dev ffmpeg xz-utils
+```
+Zig `0.17.1` は公式ビルドを展開して `PATH` に通します:
+```bash
+curl -fLO https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+tar -xf zig-x86_64-linux-0.17.1.tar.xz
+mkdir -p ~/.local/opt
+mv zig-x86_64-linux-0.17.1 ~/.local/opt/zig-0.17.1
+sudo ln -sfn "$HOME/.local/opt/zig-0.17.1/zig" /usr/local/bin/zig
+zig version
+```
+
+Debian / Ubuntu 上でローカル `.deb` を生成する場合:
+```bash
+./packaging/deb/build-deb.sh
+```
+
+CLI 単体を手動ビルドする場合:
+```bash
+cd pc
+zig build test
+zig build -Doptimize=ReleaseFast
+```
+`v4l2loopback` を手動ロードする場合:
+```bash
+sudo modprobe v4l2loopback video_nr=10 card_label="YoriCamera" exclusive_caps=1
+```
+
 ---
 
 ## PC ネイティブ GUI アプリ（`desktop/` — Linux & Windows 11 共通）
@@ -232,7 +251,7 @@ Rust + `iced` 0.14（MIT ライセンス・完全ネイティブ・GPU 描画）
 - **リアルタイム映像プレビュー**（Linux は Unix ソケット、Windows 11 は名前付きパイプから重複デコードなしで表示）
 - **待機中ロゴ表示**（未接続・待機時も YoriCamera のロゴと案内を表示）
 - **スマホカメラのリモート操作**（`yoricamera_ctrl` 経由でレンズ・720p/1080p・30/60fps・2M/4M/8M を PC 側から直接切替）
-- **アップデート機能**（**「更新を確認」** / **「起動時に更新を確認」** — GitHub Releases の SemVer 比較と `SHA256SUMS.txt` 検証に対応。Windows は OS 標準 SChannel TLS、Linux は `rustls` を使用し、USB 経由での Android APK 更新にも対応）
+- **アップデート機能**（**「更新を確認」** / **「起動時に更新を確認」** — GitHub Releases の SemVer 比較と `SHA256SUMS.txt` 検証に対応。Windows は SChannel TLS + `.exe` インストーラー連携、Debian/Ubuntu は `.deb` + `pkexec apt-get install` ネイティブ更新、Arch 系は `pacman`/AUR 案内、USB 経由での Android APK 更新にも対応）
 - **ADB 自動セットアップ**（**「ADB を自動セットアップ」** ボタンで Google 公式 Platform-Tools をワンクリック導入）
 - **システムトレイ常駐 & USB 自動配信**（ウィンドウを閉じてもバックグラウンド配信を継続、共通アプリアイコン対応）
 

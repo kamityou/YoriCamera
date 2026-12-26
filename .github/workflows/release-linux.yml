@@ -1,0 +1,141 @@
+name: Linux Native Packages (.deb)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing GitHub Release tag (e.g. v0.2.2) to attach built .deb packages to"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-deb:
+    name: Build .deb (${{ matrix.distro }})
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: debian13
+            image: debian:trixie
+          - distro: ubuntu2404
+            image: ubuntu:24.04
+
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      ZIG_VERSION: "0.17.1"
+
+    steps:
+      - name: Install build prerequisites
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            git \
+            pkg-config \
+            build-essential \
+            dpkg-dev \
+            xz-utils \
+            libavcodec-dev \
+            libavutil-dev \
+            libswscale-dev
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Zig ${{ env.ZIG_VERSION }}
+        run: |
+          curl -fLsS -o /tmp/zig.tar.xz \
+            "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          mkdir -p /opt/zig
+          tar -xf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
+          ln -sfn /opt/zig/zig /usr/local/bin/zig
+          rm -f /tmp/zig.tar.xz
+          zig version
+
+      - name: Install Rust stable toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "${HOME}/.cargo/bin" >> "${GITHUB_PATH}"
+          "${HOME}/.cargo/bin/rustc" --version
+          "${HOME}/.cargo/bin/cargo" --version
+
+      - name: Determine package version
+        id: ver
+        run: |
+          TAG="${{ github.event.release.tag_name || inputs.release_tag }}"
+          if [ -n "$TAG" ]; then
+            VERSION="${TAG#v}"
+          else
+            VERSION="$(grep -m1 '^version' desktop/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Building YoriCamera ${VERSION} for ${{ matrix.distro }}"
+
+      - name: Build .deb package
+        run: |
+          chmod +x packaging/deb/build-deb.sh packaging/deb/postinst packaging/deb/postrm
+          ./packaging/deb/build-deb.sh \
+            --version "${{ steps.ver.outputs.version }}" \
+            --distro "${{ matrix.distro }}"
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.distro }}
+          path: dist/yoricamera_*_${{ matrix.distro }}_*.deb
+          if-no-files-found: error
+
+  publish-release:
+    name: Attach .deb packages to GitHub Release
+    needs: build-deb
+    if: github.event_name == 'release' || inputs.release_tag != ''
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Download built .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-debs
+          pattern: deb-*
+          merge-multiple: true
+
+      - name: Update SHA256SUMS.txt and upload to Release
+        run: |
+          TAG="${{ github.event.release.tag_name || inputs.release_tag }}"
+          echo "Uploading .deb packages to release ${TAG}..."
+          ls -la release-debs
+
+          mkdir -p sums
+          if gh release download "$TAG" -R "${{ github.repository }}" -p "SHA256SUMS.txt" -D sums 2>/dev/null; then
+            cp sums/SHA256SUMS.txt sums/merged.txt
+          else
+            : > sums/merged.txt
+          fi
+
+          for deb in release-debs/*.deb; do
+            base="$(basename "$deb")"
+            grep -v -F "  ${base}" sums/merged.txt > sums/next.txt || true
+            mv sums/next.txt sums/merged.txt
+            (cd release-debs && sha256sum "$base") >> sums/merged.txt
+          done
+
+          mv sums/merged.txt release-debs/SHA256SUMS.txt
+          cat release-debs/SHA256SUMS.txt
+
+          gh release upload "$TAG" \
+            -R "${{ github.repository }}" \
+            --clobber \
+            release-debs/*.deb \
+            release-debs/SHA256SUMS.txt

@@ -448,8 +448,16 @@ impl YoriDesktopApp {
                             self.update_checking = false;
                             match res {
                                 Ok(Some(info)) => {
-                                    self.update_status =
-                                        Some(format!("新しいバージョン {} が利用可能です", info.tag));
+                                    let msg = match &info.package_hint {
+                                        Some(hint) => format!(
+                                            "新しいバージョン {} が利用可能です（{hint}）",
+                                            info.tag
+                                        ),
+                                        None => {
+                                            format!("新しいバージョン {} が利用可能です", info.tag)
+                                        }
+                                    };
+                                    self.update_status = Some(msg);
                                     self.available_update = Some(info);
                                 }
                                 Ok(None) => {

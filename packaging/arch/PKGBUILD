@@ -1,0 +1,91 @@
+# Maintainer: kamityou <145241295+kamityou@users.noreply.github.com>
+pkgname=yoricamera
+pkgver=0.2.2
+pkgrel=1
+pkgdesc='Use your Android smartphone as a low-latency USB (ADB) webcam without INTERNET permission'
+arch=('x86_64')
+url='https://github.com/kamityou/YoriCamera'
+license=('MIT')
+depends=(
+  'glibc'
+  'gcc-libs'
+  'ffmpeg'
+  'android-tools'
+  'v4l-utils'
+)
+makedepends=(
+  'zig>=0.17'
+  'cargo'
+)
+optdepends=(
+  'v4l2loopback-dkms: virtual webcam kernel module for kernels without built-in v4l2loopback (not needed on CachyOS linux-cachyos)'
+)
+install=yoricamera.install
+options=('!lto')
+# Update checksums with `updpkgsums` before submitting to AUR.
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/YoriCamera-${pkgver}/desktop"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+
+  cd "${srcdir}/YoriCamera-${pkgver}/pc"
+  export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-${srcdir}/zig-cache}"
+  zig build --fetch
+}
+
+build() {
+  cd "${srcdir}/YoriCamera-${pkgver}/pc"
+  export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-${srcdir}/zig-cache}"
+  zig build -Doptimize=ReleaseFast
+
+  cd "${srcdir}/YoriCamera-${pkgver}/desktop"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="${srcdir}/cargo-target"
+  cargo build --release --frozen
+}
+
+check() {
+  cd "${srcdir}/YoriCamera-${pkgver}/pc"
+  export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-${srcdir}/zig-cache}"
+  zig build test
+
+  cd "${srcdir}/YoriCamera-${pkgver}/desktop"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="${srcdir}/cargo-target"
+  cargo test --frozen
+}
+
+package() {
+  cd "${srcdir}/YoriCamera-${pkgver}"
+
+  install -Dm755 "pc/zig-out/bin/yoricamera" "${pkgdir}/usr/bin/yoricamera"
+  install -Dm755 "${srcdir}/cargo-target/release/yoricamera-gui" "${pkgdir}/usr/bin/yoricamera-gui"
+
+  install -Dm644 "desktop/yoricamera.desktop" "${pkgdir}/usr/share/applications/yoricamera.desktop"
+  install -Dm644 "assets/yoricamera-256.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/yoricamera.png"
+
+  if [ -f "packaging/common/modules-load-yoricamera.conf" ]; then
+    install -Dm644 "packaging/common/modules-load-yoricamera.conf" \
+      "${pkgdir}/usr/lib/modules-load.d/yoricamera.conf"
+  else
+    install -dm755 "${pkgdir}/usr/lib/modules-load.d"
+    printf 'v4l2loopback\n' > "${pkgdir}/usr/lib/modules-load.d/yoricamera.conf"
+  fi
+
+  if [ -f "packaging/common/modprobe-yoricamera.conf" ]; then
+    install -Dm644 "packaging/common/modprobe-yoricamera.conf" \
+      "${pkgdir}/usr/lib/modprobe.d/yoricamera.conf"
+  else
+    install -dm755 "${pkgdir}/usr/lib/modprobe.d"
+    printf 'options v4l2loopback video_nr=10 card_label="YoriCamera" exclusive_caps=1\n' \
+      > "${pkgdir}/usr/lib/modprobe.d/yoricamera.conf"
+  fi
+
+  if [ -f "LICENSE" ]; then
+    install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+  install -Dm644 "README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}

@@ -45,6 +45,113 @@ pub struct UpdateInfo {
     pub pc_asset: Option<ReleaseAsset>,
     pub apk_asset: Option<ReleaseAsset>,
     pub checksums_asset: Option<ReleaseAsset>,
+    pub package_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+enum PlatformTarget {
+    Windows,
+    LinuxDeb { distro_hint: Option<String> },
+    LinuxPacman,
+    LinuxTarball,
+}
+
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn parse_deb_distro_hint(os_release: &str) -> Option<String> {
+    let mut id = None::<String>;
+    let mut version_id = None::<String>;
+    let mut ubuntu_codename = None::<String>;
+
+    for line in os_release.lines() {
+        let trimmed = line.trim();
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let val = v.trim().trim_matches('"').trim_matches('\'').to_ascii_lowercase();
+        match k {
+            "ID" => id = Some(val),
+            "VERSION_ID" => version_id = Some(val),
+            "UBUNTU_CODENAME" => ubuntu_codename = Some(val),
+            _ => {}
+        }
+    }
+
+    let id_str = id.as_deref()?;
+    let ver_digits: String = version_id
+        .as_deref()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+
+    if id_str == "debian" && !ver_digits.is_empty() {
+        return Some(format!("debian{ver_digits}"));
+    }
+    if id_str == "ubuntu" && !ver_digits.is_empty() {
+        return Some(format!("ubuntu{ver_digits}"));
+    }
+    if let Some(code) = ubuntu_codename.as_deref() {
+        if code == "noble" {
+            return Some("ubuntu2404".to_string());
+        }
+    }
+    None
+}
+
+fn detect_platform_target() -> PlatformTarget {
+    #[cfg(target_os = "windows")]
+    {
+        PlatformTarget::Windows
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let exe = std::env::current_exe().ok();
+        let is_system_path = exe.as_ref().is_some_and(|p| {
+            p.starts_with("/usr/bin") || p.starts_with("/usr/sbin") || p.starts_with("/opt/")
+        });
+
+        if let Some(ref exe_path) = exe {
+            if std::process::Command::new("dpkg-query")
+                .args(["-S"])
+                .arg(exe_path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                let hint = fs::read_to_string("/etc/os-release")
+                    .ok()
+                    .and_then(|s| parse_deb_distro_hint(&s));
+                return PlatformTarget::LinuxDeb { distro_hint: hint };
+            }
+
+            if std::process::Command::new("pacman")
+                .args(["-Qo"])
+                .arg(exe_path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                return PlatformTarget::LinuxPacman;
+            }
+        }
+
+        if is_system_path {
+            if Path::new("/etc/arch-release").exists() {
+                return PlatformTarget::LinuxPacman;
+            }
+            if Path::new("/etc/debian_version").exists() {
+                let hint = fs::read_to_string("/etc/os-release")
+                    .ok()
+                    .and_then(|s| parse_deb_distro_hint(&s));
+                return PlatformTarget::LinuxDeb { distro_hint: hint };
+            }
+        }
+
+        PlatformTarget::LinuxTarball
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -104,11 +211,27 @@ pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<(), String> {
     }
 }
 
+fn select_deb_asset<'a>(
+    assets: &'a [ReleaseAsset],
+    distro_hint: Option<&str>,
+) -> Option<&'a ReleaseAsset> {
+    let deb_assets: Vec<&ReleaseAsset> = assets
+        .iter()
+        .filter(|a| a.name.ends_with(".deb") && a.name.contains("amd64"))
+        .collect();
+    if let Some(hint) = distro_hint {
+        if let Some(exact) = deb_assets.iter().find(|a| a.name.contains(hint)) {
+            return Some(*exact);
+        }
+    }
+    deb_assets.into_iter().next()
+}
+
 fn select_latest_update(
     releases: &[GithubRelease],
     current_version: &str,
     include_prerelease: bool,
-    is_windows: bool,
+    target: &PlatformTarget,
 ) -> Option<UpdateInfo> {
     let cur_is_pre = parse_semver(current_version)
         .map(|v| !v.pre.is_empty())
@@ -133,21 +256,41 @@ fn select_latest_update(
 
     let (ver, rel) = best?;
 
-    let pc_asset = if is_windows {
-        rel.assets
-            .iter()
-            .find(|a| a.name.starts_with("YoriCamera-Setup-") && a.name.ends_with(".exe"))
-            .or_else(|| {
-                rel.assets
-                    .iter()
-                    .find(|a| a.name.contains("windows") && a.name.ends_with(".zip"))
-            })
-            .cloned()
-    } else {
-        rel.assets
-            .iter()
-            .find(|a| a.name.contains("linux") && a.name.ends_with(".tar.gz"))
-            .cloned()
+    let (pc_asset, package_hint) = match target {
+        PlatformTarget::Windows => {
+            let asset = rel
+                .assets
+                .iter()
+                .find(|a| a.name.starts_with("YoriCamera-Setup-") && a.name.ends_with(".exe"))
+                .or_else(|| {
+                    rel.assets
+                        .iter()
+                        .find(|a| a.name.contains("windows") && a.name.ends_with(".zip"))
+                })
+                .cloned();
+            (asset, None)
+        }
+        PlatformTarget::LinuxDeb { distro_hint } => {
+            let asset = select_deb_asset(&rel.assets, distro_hint.as_deref()).cloned();
+            let hint = if asset.is_none() {
+                Some("対応する .deb がまだ公開されていません（GitHub Releases をご確認ください）".to_string())
+            } else {
+                None
+            };
+            (asset, hint)
+        }
+        PlatformTarget::LinuxPacman => (
+            None,
+            Some("pacman / AUR で更新してください（例: yay -Syu yoricamera / makepkg -si）".to_string()),
+        ),
+        PlatformTarget::LinuxTarball => {
+            let asset = rel
+                .assets
+                .iter()
+                .find(|a| a.name.contains("linux") && a.name.ends_with(".tar.gz"))
+                .cloned();
+            (asset, None)
+        }
     };
 
     let apk_asset = rel
@@ -170,6 +313,7 @@ fn select_latest_update(
         pc_asset,
         apk_asset,
         checksums_asset,
+        package_hint,
     })
 }
 
@@ -188,11 +332,12 @@ pub fn check_for_updates(include_prerelease: bool) -> Result<Option<UpdateInfo>,
     let releases: Vec<GithubRelease> = serde_json::from_str(&body)
         .map_err(|e| format!("リリース情報の解析に失敗しました: {e}"))?;
 
+    let target = detect_platform_target();
     Ok(select_latest_update(
         &releases,
         CURRENT_VERSION,
         include_prerelease,
-        cfg!(target_os = "windows"),
+        &target,
     ))
 }
 
@@ -261,6 +406,39 @@ pub fn apply_pc_update(info: &UpdateInfo) -> Result<ApplyOutcome, String> {
 
     #[cfg(not(target_os = "windows"))]
     {
+        if downloaded
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("deb"))
+        {
+            let output = std::process::Command::new("pkexec")
+                .args(["apt-get", "install", "-y"])
+                .arg(&downloaded)
+                .output()
+                .map_err(|e| {
+                    format!(
+                        "pkexec / apt-get の起動に失敗しました ({e})。手動で `sudo apt install {}` を実行してください。",
+                        downloaded.display()
+                    )
+                })?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let detail = stderr.trim();
+                return Err(if detail.is_empty() {
+                    format!(
+                        "apt での更新がキャンセルまたは失敗しました (code={:?})",
+                        output.status.code()
+                    )
+                } else {
+                    format!("apt での更新に失敗しました: {detail}")
+                });
+            }
+            return Ok(ApplyOutcome::UpdatedRestartRequired(format!(
+                "{} を apt で更新しました。YoriCamera を再起動してください。",
+                info.tag
+            )));
+        }
+
         let extract_dir = tmp_dir.join("extracted");
         let _ = fs::remove_dir_all(&extract_dir);
         fs::create_dir_all(&extract_dir).map_err(|e| format!("展開先作成失敗: {e}"))?;
@@ -412,7 +590,8 @@ mod tests {
             ],
         }];
 
-        let info = select_latest_update(&releases, "0.2.0", false, true).unwrap();
+        let info =
+            select_latest_update(&releases, "0.2.0", false, &PlatformTarget::Windows).unwrap();
         assert_eq!(info.tag, "v0.2.1");
         assert_eq!(
             info.pc_asset.unwrap().name,
@@ -422,5 +601,88 @@ mod tests {
             info.apk_asset.unwrap().name,
             "YoriCamera-v0.2.1-android-debug.apk"
         );
+    }
+
+    #[test]
+    fn parses_os_release_for_debian_and_ubuntu() {
+        let deb13 = "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nID=debian\nVERSION_ID=\"13\"\n";
+        assert_eq!(parse_deb_distro_hint(deb13).as_deref(), Some("debian13"));
+
+        let ubu2404 = "NAME=\"Ubuntu\"\nID=ubuntu\nVERSION_ID=\"24.04\"\n";
+        assert_eq!(
+            parse_deb_distro_hint(ubu2404).as_deref(),
+            Some("ubuntu2404")
+        );
+
+        let mint = "ID=linuxmint\nVERSION_ID=\"22\"\nUBUNTU_CODENAME=noble\n";
+        assert_eq!(parse_deb_distro_hint(mint).as_deref(), Some("ubuntu2404"));
+    }
+
+    #[test]
+    fn selects_matching_deb_and_guides_pacman_users() {
+        let releases = vec![GithubRelease {
+            tag_name: "v0.2.3".to_string(),
+            html_url: "https://github.com/kamityou/YoriCamera/releases/tag/v0.2.3".to_string(),
+            body: String::new(),
+            draft: false,
+            prerelease: false,
+            assets: vec![
+                ReleaseAsset {
+                    name: "yoricamera_0.2.3_debian13_amd64.deb".to_string(),
+                    browser_download_url: "https://example.invalid/deb13.deb".to_string(),
+                    size: 100,
+                },
+                ReleaseAsset {
+                    name: "yoricamera_0.2.3_ubuntu2404_amd64.deb".to_string(),
+                    browser_download_url: "https://example.invalid/ubu2404.deb".to_string(),
+                    size: 100,
+                },
+                ReleaseAsset {
+                    name: "YoriCamera-v0.2.3-linux-x86_64.tar.gz".to_string(),
+                    browser_download_url: "https://example.invalid/linux.tar.gz".to_string(),
+                    size: 100,
+                },
+                ReleaseAsset {
+                    name: "YoriCamera-v0.2.3-android-debug.apk".to_string(),
+                    browser_download_url: "https://example.invalid/app.apk".to_string(),
+                    size: 200,
+                },
+            ],
+        }];
+
+        let deb13 = select_latest_update(
+            &releases,
+            "0.2.2",
+            false,
+            &PlatformTarget::LinuxDeb {
+                distro_hint: Some("debian13".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            deb13.pc_asset.unwrap().name,
+            "yoricamera_0.2.3_debian13_amd64.deb"
+        );
+        assert!(deb13.package_hint.is_none());
+
+        let ubu = select_latest_update(
+            &releases,
+            "0.2.2",
+            false,
+            &PlatformTarget::LinuxDeb {
+                distro_hint: Some("ubuntu2404".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ubu.pc_asset.unwrap().name,
+            "yoricamera_0.2.3_ubuntu2404_amd64.deb"
+        );
+
+        let arch =
+            select_latest_update(&releases, "0.2.2", false, &PlatformTarget::LinuxPacman).unwrap();
+        assert!(arch.pc_asset.is_none());
+        assert!(arch.apk_asset.is_some());
+        assert!(arch.package_hint.unwrap().contains("pacman"));
     }
 }

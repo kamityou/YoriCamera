@@ -1,0 +1,17 @@
+post_install() {
+  if modinfo v4l2loopback >/dev/null 2>&1; then
+    if [ ! -e /dev/video10 ]; then
+      modprobe v4l2loopback video_nr=10 card_label="YoriCamera" exclusive_caps=1 2>/dev/null || true
+    fi
+  else
+    echo "==> [YoriCamera] v4l2loopback カーネルモジュールが見つかりません。"
+    echo "    標準 Arch Linux の場合は v4l2loopback-dkms と対応カーネルヘッダ（例: linux-headers）を導入してください。"
+    echo "    （CachyOS の linux-cachyos カーネルには標準同梱されています）"
+  fi
+  echo "==> [YoriCamera] /dev/video10 や USB 権限エラーが出る場合は次を実行して再ログインしてください:"
+  echo "    sudo usermod -aG video,uucp \$USER"
+}
+
+post_upgrade() {
+  post_install
+}
