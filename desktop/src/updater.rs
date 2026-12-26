@@ -296,7 +296,10 @@ fn select_latest_update(
     let apk_asset = rel
         .assets
         .iter()
-        .find(|a| a.name.ends_with(".apk"))
+        .find(|a| {
+            a.name.ends_with(".apk") && !a.name.to_ascii_lowercase().contains("debug")
+        })
+        .or_else(|| rel.assets.iter().find(|a| a.name.ends_with(".apk")))
         .cloned();
 
     let checksums_asset = rel
@@ -357,23 +360,98 @@ fn download_bytes(url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
+pub fn sanitize_asset_filename(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('.')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+    {
+        return Err(format!("不正なアセットファイル名です: {name}"));
+    }
+    let mut comps = Path::new(trimmed).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(trimmed.to_string()),
+        _ => Err(format!("不正なアセットファイル名です: {name}")),
+    }
+}
+
+pub fn verify_required_checksum(
+    bytes: &[u8],
+    asset_name: &str,
+    checksums_text: Option<&str>,
+) -> Result<(), String> {
+    let sum_text = checksums_text.ok_or_else(|| {
+        "このリリースには SHA256SUMS.txt が含まれていないため安全上アップデートを中止しました"
+            .to_string()
+    })?;
+    let expected = parse_sha256sums(sum_text, asset_name).ok_or_else(|| {
+        format!(
+            "SHA256SUMS.txt に {asset_name} のチェックサムが記載されていないためアップデートを中止しました"
+        )
+    })?;
+    verify_sha256(bytes, &expected)
+}
+
+fn prepare_private_update_dir() -> Result<PathBuf, String> {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|p| p.join("YoriCamera").join("update"))
+        .unwrap_or_else(|| std::env::temp_dir().join("YoriCamera-update"));
+
+    #[cfg(not(target_os = "windows"))]
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|h| h.join(".cache"))
+        })
+        .map(|p| p.join("yoricamera").join("update"))
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("yoricamera-update-{}", std::process::id())));
+
+    fs::create_dir_all(&base).map_err(|e| format!("更新作業フォルダ作成失敗: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&base, fs::Permissions::from_mode(0o700));
+    }
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let run_dir = base.join(format!("run-{}-{ts}", std::process::id()));
+    fs::create_dir_all(&run_dir).map_err(|e| format!("更新一時フォルダ作成失敗: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&run_dir, fs::Permissions::from_mode(0o700));
+    }
+    Ok(run_dir)
+}
+
 pub fn download_and_verify(
     asset: &ReleaseAsset,
     checksums: Option<&ReleaseAsset>,
     dest_dir: &Path,
 ) -> Result<PathBuf, String> {
+    let safe_name = sanitize_asset_filename(&asset.name)?;
+    let sum_asset = checksums.ok_or_else(|| {
+        "このリリースには SHA256SUMS.txt が含まれていないため安全上アップデートを中止しました"
+            .to_string()
+    })?;
+
     fs::create_dir_all(dest_dir).map_err(|e| format!("一時フォルダ作成失敗: {e}"))?;
+    let sum_bytes = download_bytes(&sum_asset.browser_download_url, 256 * 1024)?;
+    let sum_text = String::from_utf8_lossy(&sum_bytes);
     let bytes = download_bytes(&asset.browser_download_url, 128 * 1024 * 1024)?;
 
-    if let Some(sum_asset) = checksums {
-        let sum_bytes = download_bytes(&sum_asset.browser_download_url, 256 * 1024)?;
-        let sum_text = String::from_utf8_lossy(&sum_bytes);
-        if let Some(expected) = parse_sha256sums(&sum_text, &asset.name) {
-            verify_sha256(&bytes, &expected)?;
-        }
-    }
+    verify_required_checksum(&bytes, &safe_name, Some(&sum_text))?;
 
-    let out_path = dest_dir.join(&asset.name);
+    let out_path = dest_dir.join(&safe_name);
     fs::write(&out_path, &bytes)
         .map_err(|e| format!("ファイル保存失敗 ({}): {e}", out_path.display()))?;
     Ok(out_path)
@@ -385,7 +463,7 @@ pub fn apply_pc_update(info: &UpdateInfo) -> Result<ApplyOutcome, String> {
         .as_ref()
         .ok_or_else(|| format!("リリース {} にこの OS 用の更新ファイルがありません", info.tag))?;
 
-    let tmp_dir = std::env::temp_dir().join("yoricamera-update");
+    let tmp_dir = prepare_private_update_dir()?;
     let downloaded = download_and_verify(asset, info.checksums_asset.as_ref(), &tmp_dir)?;
 
     #[cfg(target_os = "windows")]
@@ -488,7 +566,7 @@ pub fn apply_android_apk_update(info: &UpdateInfo, serial: Option<&str>) -> Resu
         .as_ref()
         .ok_or_else(|| format!("リリース {} に Android APK が含まれていません", info.tag))?;
 
-    let tmp_dir = std::env::temp_dir().join("yoricamera-update");
+    let tmp_dir = prepare_private_update_dir()?;
     let apk_path = download_and_verify(asset, info.checksums_asset.as_ref(), &tmp_dir)?;
     adb::install_apk(serial, &apk_path)?;
     Ok(format!("Android アプリを {} へ更新しました", info.tag))
@@ -644,6 +722,11 @@ mod tests {
                 },
                 ReleaseAsset {
                     name: "YoriCamera-v0.2.3-android-debug.apk".to_string(),
+                    browser_download_url: "https://example.invalid/app-debug.apk".to_string(),
+                    size: 200,
+                },
+                ReleaseAsset {
+                    name: "YoriCamera-v0.2.3-android.apk".to_string(),
                     browser_download_url: "https://example.invalid/app.apk".to_string(),
                     size: 200,
                 },
@@ -682,7 +765,40 @@ mod tests {
         let arch =
             select_latest_update(&releases, "0.2.2", false, &PlatformTarget::LinuxPacman).unwrap();
         assert!(arch.pc_asset.is_none());
-        assert!(arch.apk_asset.is_some());
+        assert_eq!(
+            arch.apk_asset.unwrap().name,
+            "YoriCamera-v0.2.3-android.apk"
+        );
         assert!(arch.package_hint.unwrap().contains("pacman"));
+    }
+
+    #[test]
+    fn sanitizes_asset_filenames_and_blocks_traversal() {
+        assert_eq!(
+            sanitize_asset_filename("YoriCamera-Setup-v0.2.2-x86_64.exe").unwrap(),
+            "YoriCamera-Setup-v0.2.2-x86_64.exe"
+        );
+        assert!(sanitize_asset_filename("../evil.exe").is_err());
+        assert!(sanitize_asset_filename("sub/file.deb").is_err());
+        assert!(sanitize_asset_filename(r"sub\file.exe").is_err());
+        assert!(sanitize_asset_filename(".hidden").is_err());
+        assert!(sanitize_asset_filename("").is_err());
+    }
+
+    #[test]
+    fn checksum_verification_fails_closed_when_missing() {
+        let data = b"yoricamera-payload";
+        let mut h = Sha256::new();
+        h.update(data);
+        let digest = format!("{:x}", h.finalize());
+
+        // Missing SHA256SUMS.txt -> must fail closed
+        assert!(verify_required_checksum(data, "app.deb", None).is_err());
+        // SHA256SUMS.txt present but missing target entry -> must fail closed
+        let other = format!("{digest}  other.deb\n");
+        assert!(verify_required_checksum(data, "app.deb", Some(&other)).is_err());
+        // Matching entry -> passes
+        let matching = format!("{digest}  app.deb\n");
+        assert!(verify_required_checksum(data, "app.deb", Some(&matching)).is_ok());
     }
 }

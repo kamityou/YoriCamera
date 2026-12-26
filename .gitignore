@@ -1,7 +1,24 @@
 # OS / Editor
 .DS_Store
+Thumbs.db
 *~
 *.swp
+*.log
+.vscode/
+
+# Local AI Agent Skills (kept local only, never published)
+.agents/
+
+# Secrets / Environment / Signing Keys
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*.jks
 
 # Zig (pc/ & win/)
 pc/.zig-cache/
@@ -16,6 +33,14 @@ desktop/target/
 desktop/installer/target/
 dist/
 
+# Linux Packaging Artifacts
+*.deb
+*.pkg.tar*
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/*.tar.gz
+packaging/arch/*.pkg.tar*
+
 # Android / Gradle (android/)
 android/.gradle/
 android/.idea/
@@ -28,5 +53,3 @@ android/.cxx/
 android/.externalNativeBuild/
 *.apk
 *.aab
-*.keystore
-*.jks

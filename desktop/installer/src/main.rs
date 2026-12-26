@@ -151,7 +151,13 @@ mod win_main {
         let _ = fs::remove_file(win_ops::public_desktop_lnk());
         win_ops::remove_uninstall_registry();
 
-        for fname in ["yoricamera-gui.exe", "yoricamera.exe", "YoriCameraVcam.dll"] {
+        for fname in [
+            "yoricamera-gui.exe",
+            "yoricamera.exe",
+            "YoriCameraVcam.dll",
+            "LICENSE",
+            "THIRD_PARTY_NOTICES.txt",
+        ] {
             win_ops::delete_file_or_schedule_reboot(&install_dir.join(fname));
         }
         win_ops::cleanup_stale_old_files(&install_dir);

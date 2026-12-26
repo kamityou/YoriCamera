@@ -33,4 +33,8 @@ if (Test-Path $InstallDir) {
     Remove-Item -Recurse -Force $InstallDir -ErrorAction SilentlyContinue
 }
 
+# Restart Windows Camera Frame Server so other camera apps keep working immediately
+Start-Service -Name "FrameServerMonitor" -ErrorAction SilentlyContinue
+Start-Service -Name "FrameServer" -ErrorAction SilentlyContinue
+
 Write-Host "[YoriCamera] Uninstalled."

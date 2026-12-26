@@ -2,37 +2,43 @@
 
 ## 1. プロジェクト概要・目的
 
-**YoriCamera** は、Android スマートフォンを Linux PC の Web カメラとして利用するための完全無料・透かしなし自作アプリである。
+**YoriCamera** は、Android スマートフォンを **USB デバッグ（ADB）経由** で Linux / Windows 11 PC の仮想 Web カメラとして利用するための、完全無料・透かしなし自作アプリである。
 
 - **接続方式**: USB デバッグ（ADB ポートフォワーディング + Android `LocalServerSocket`）
-- **プライバシー・権限最小化**: ネットワーク通信を一切行わず、Android 側に `INTERNET` 権限を要求しない
-- **低遅延・高信頼性**: ハードウェア H.264 エンコード（`MediaCodec`）＋ 低遅延デコード（`libavcodec`）＋ 自動再接続により、日常的な通話・配信で実用的な遅延と安定性を実現する
+- **プライバシー・権限最小化**:
+  - 映像ストリーム（`yoricamera_video`）およびリモート制御（`yoricamera_ctrl`）は **完全にローカル USB ADB 完結** とし、Android 側に `INTERNET` 権限を要求しない。
+  - PC デスクトップ GUI の任意機能（GitHub Releases の更新確認・Google 公式 Platform-Tools の自動取得）のみ、ユーザー操作または明示設定時に HTTPS 通信を行う。
+- **低遅延・高信頼性**: ハードウェア H.264 エンコード（`MediaCodec`）＋低遅延デコード（Linux: `libavcodec` / Windows 11: Microsoft H.264 MFT）＋自動再接続・暗転なしリサイズにより、日常的な通話・配信で実用的な遅延と安定性を実現する。
 
 ---
 
-## 2. MVP スコープ
+## 2. スコープ構成（MVP 基盤 & 現行実装）
 
-### 対象（MVP に含める）
-- Android 側:
+### 実装済み機能（v0.2.3 時点）
+- **Android アプリ（`android/`）**:
   - `Camera2` によるプレビュー表示および `MediaCodec`（H.264 / `video/avc`）へのゼロコピー Surface 入力
-  - `LocalServerSocket("yoricamera_video")` での映像パケット配信（`docs/protocol.md` 準拠）
-  - 全面プレビュー ＋ ワンタップ没入モード（操作 UI の表示/非表示切替）
-  - 縦画面・横画面の両対応レイアウト
-  - 厳選された操作項目（解像度・FPS・ビットレート・レンズ切替）
-  - 再接続時の SPS/PPS 再送および即時キーフレーム要求
-- Linux PC 側:
-  - Zig 0.17.x 製シンプル CLI
-  - 起動時・再接続時の `adb forward` 自動実行
-  - H.264 低遅延デコード（`libavcodec`）および必要時のみの `yuv420p` 変換（`libswscale`）
-  - `v4l2loopback`（例: `/dev/video10`、`V4L2_PIX_FMT_YUV420`）へのフレーム出力
-  - ケーブル抜け・一時切断・Android アプリ再起動からの自動再接続
+  - `LocalServerSocket("yoricamera_video")` での映像パケット配信および `LocalServerSocket("yoricamera_ctrl")` での双方向 NDJSON リモート制御（`docs/protocol.md` 準拠、接続元 UID 検証付き）
+  - 全面プレビュー ＋ ワンタップ没入モード、縦画面・横画面アダプティブレイアウト
+  - 操作項目（解像度 `720p`/`1080p`、FPS `30`/`60`、ビットレート `2`/`4`/`8` Mbps、レンズ `前面`/`背面`/`広角`）
+  - 60fps モード自動判定（`Camera2` `HIGH_SPEED` 58–62fps / MediaTek `hfpsMode=[1]` / 通常 `30fps` への安全フォールバック）
+  - 再接続時の SPS/PPS 再送および即時キーフレーム（IDR）要求
+- **Linux PC CLI（`pc/`）**:
+  - Zig `0.17.1` 製 CLI（外部公式 `translate-c`・`libavcodec` / `libavutil` / `libswscale`）
+  - 起動時・再接続時の `adb forward` 自動実行と自動再接続
+  - `v4l2loopback`（既定 `/dev/video10`、`V4L2_PIX_FMT_YUV420`、`exclusive_caps=1`）への出力、待機中ロゴフレーム送出、コンシューマ接続中の動的リサイズ／レターボックス
+  - GUI 連携用プレビュー Unix ソケット（`--preview-socket`）および NDJSON ステータス出力（`--status-json`）
+- **Windows 11 仮想カメラ COM DLL + CLI（`win/`）**:
+  - Zig `0.17.1` + Windows 11 `MFCreateVirtualCamera` / Microsoft H.264 MFT（サードパーティ製ドライバ・FFmpeg DLL 不要）
+  - 既定メディアタイプ `1920×1080 @ 60fps`（NV12、`1080p30`/`720p60`/`720p30`/`RGB32` 対応）、待機中ロゴフレーム表示
+- **PC ネイティブ GUI & パッケージング（`desktop/`, `desktop/installer/`, `packaging/`）**:
+  - Rust + `iced` 0.14 製の Linux / Windows 11 共通 GUI（ライブプレビュー、`yoricamera_ctrl` リモート操作、トレイ常駐、USB 自動配信、ADB 自動セットアップ、SHA-256 検証付きアップデーター）
+  - Windows 11 単一 `.exe` SFX インストーラー、Debian 13 / Ubuntu 24.04 `.deb`（GitHub Actions 自動生成）、Arch / CachyOS `PKGBUILD`
 
-### 対象外（MVP では実装しない）
-- 背景ぼかし（将来: PC 側 ONNX Runtime、または Android 側 ML Kit / MediaPipe）
+### スコープ外（現時点で非実装）
+- 背景ぼかし（将来候補: PC 側 ONNX Runtime、または Android 側 ML Kit / MediaPipe）
 - マイク音声の転送
-- PC 側の GUI / TUI
+- macOS / Windows 10 対応
 - 露出・フォーカス・ホワイトバランス等の細かいマニュアル制御 UI
-- PC 側からのリモート設定操作（将来: `yoricamera_ctrl` ソケットで分離実装）
 
 ---
 
@@ -43,17 +49,18 @@ flowchart LR
     subgraph Android["Android (Kotlin / Compose, minSdk 24)"]
         CAM["Camera2 API"] -->|"Surface (Zero-copy)"| ENC["MediaCodec H.264<br/>COLOR_FormatSurface"]
         ENC -->|"Annex-B NAL + 14B Header"| SOCK["LocalServerSocket<br/>yoricamera_video"]
+        CTRL["ControlSocketServer<br/>yoricamera_ctrl"]
     end
 
-    SOCK -->|"USB ADB forward<br/>tcp:12345 -> localabstract:yoricamera_video"| CLI
+    SOCK -->|"USB ADB forward<br/>tcp:12345 -> localabstract:yoricamera_video"| BACKEND
+    CTRL <-->|"USB ADB forward<br/>tcp:12346 -> localabstract:yoricamera_ctrl"| GUI
 
-    subgraph LinuxPC["Linux PC (Zig 0.17.1 CLI)"]
-        CLI["TCP Receiver &<br/>Auto-Reconnect"] -->|"H.264 Annex-B"| DEC["libavcodec<br/>AV_CODEC_FLAG_LOW_DELAY"]
-        DEC -->|"必要時のみ変換/回転"| SWS["libswscale<br/>yuv420p"]
-        SWS -->|"write() V4L2_PIX_FMT_YUV420"| V4L2["v4l2loopback<br/>/dev/video10"]
+    subgraph PC["PC (Linux: Zig pc/ + v4l2loopback / Windows 11: Zig win/ + MF Virtual Camera)"]
+        BACKEND["CLI Backend<br/>Decode / Rotate / Standby Logo"] --> VCAM["Virtual Webcam<br/>/dev/video10 or MF FrameServer"]
+        BACKEND -->|"Preview IPC + NDJSON"| GUI["Desktop GUI<br/>Rust + iced 0.14"]
     end
 
-    V4L2 --> APPS["OBS / Zoom / Browser 等"]
+    VCAM --> APPS["OBS / Discord / Browser 等"]
 ```
 
 ---
@@ -61,14 +68,15 @@ flowchart LR
 ## 4. Android アプリ仕様（`android/`）
 
 ### 4.1 技術基盤
-- **言語 / UI**: Kotlin 2.x（AGP 対応最新安定版） + 最新 Jetpack Compose
+- **言語 / UI**: Kotlin 2.x + Jetpack Compose（Compose BOM）
 - **minSdk**: `24`（Android 7.0+）
 - **必須権限**: `android.permission.CAMERA` のみ（`INTERNET` 権限はマニフェストに含めない）
+- **ソケットアクセス制御**: `LocalServerSocket` で受け付けた接続は `peerCredentials.uid` を検証し、`adbd`（`SHELL_UID`）・`root`・自プロセス以外からの接続を拒否する
 - **画面スリープ抑止**: アクティブ配信・プレビュー中は `FLAG_KEEP_SCREEN_ON` 相当で画面消灯を防ぐ
 
 ### 4.2 カメラ & エンコード要件
 - **カメラ API**: `Camera2`
-  - レンズ列挙時に前面・背面（標準）・背面広角（利用可能な場合）を判別し、切替対象として提示する
+  - レンズ列挙時に前面・背面（標準）・背面広角（物理または論理広角ズームが利用可能な場合）を判別して切替対象として提示する
   - プレビュー用 Surface と `MediaCodec.createInputSurface()` の 2 出力を同一 `CameraCaptureSession` へ接続する
 - **エンコーダ設定（`MediaCodec` / `video/avc`）**:
   - `COLOR_FormatSurface`
@@ -81,52 +89,63 @@ flowchart LR
 デザイン指針の詳細は [`DESIGN.md`](../DESIGN.md) に従う。
 
 1. **全面プレビュー ＋ 没入モード**
-   - 画面全体（Edge-to-Edge）にカメラのライブプレビューを表示する。
-   - プレビュー領域の **ワンタップ** で操作 UI（操作盤・ステータスバー）を滑らかにフェードアウト／フェードインし、没入モードを切り替えられる（配信は継続）。
-   - 配信状態インジケータ（接続中 / 待機中）は最小限のサイズで控えめに表示し、没入モード時は非表示（または極小ドットのみ）とする。
+   - 画面全体（Edge-to-Edge）にカメラのライブプレビューを表示し、ワンタップで操作 HUD をフェードアウト／フェードインする。
 2. **縦・横アダプティブレイアウト**
-   - **縦画面（Portrait）**: 下部に横並びの **下部操作バー** を配置（セーフエリア / `navigationBarsPadding` 考慮）。
-   - **横画面（Landscape）**: 右端に縦並びの **右サイドレール** を配置（カメラノッチ・システムバーの `displayCutout` / `systemBarsPadding` 考慮）。
-3. **MVP 操作盤の厳選項目**
-   - **解像度切替**: 例 `720p (1280×720)` / `1080p (1920×1080)`（端末サポート範囲にフォールバック）
-   - **FPS 切替**: 例 `30` / `60` fps（選択中レンズ・解像度でサポートされる範囲のみ有効化）
-   - **ビットレート切替**: 例 `2` / `4` / `8` Mbps プリセット
-   - **レンズ切替**: `前面` / `背面` / `広角`（広角は端末に物理または論理広角カメラがある場合のみ表示）
+   - **縦画面（Portrait）**: 下部操作バー（セーフエリア配慮）。
+   - **横画面（Landscape）**: 右サイドレール（ノッチ・システムバー配慮）。
+3. **操作項目**
+   - **解像度**: `720p (1280×720)` / `1080p (1920×1080)`
+   - **FPS**: `30` / `60` fps（選択中レンズ・解像度でサポートされる範囲のみ有効化）
+   - **ビットレート**: `2` / `4` / `8` Mbps プリセット
+   - **レンズ**: `前面` / `背面` / `広角`（対応端末のみ表示）
 4. **Compose UI 品質基準**
    - すべての操作ボタンは最小タップ領域 **`48.dp × 48.dp`** 以上を確保する。
-   - 解像度・FPS・ビットレート等の数値表示には等幅数字（`fontFeatureSettings = "tnum"`）を適用し、数値変化時のガタつきを防ぐ。
+   - 解像度・FPS・ビットレート等の数値表示には等幅数字（`fontFeatureSettings = "tnum"`）を適用する。
 
 ---
 
-## 5. Linux PC CLI 仕様（`pc/`）
+## 5. PC バックエンド CLI & デスクトップ GUI 仕様
 
-### 5.1 技術基盤
-- **言語**: Zig 0.17.x（0.17.1 基準）
-- **C 連携**: 外部公式パッケージ `translate-c`（`build.zig.zon` 経由）で `src/c.h` を `@import("c")`
-- **ライブラリ**: `libavcodec`, `libavutil`, `libswscale`（システムライブラリをリンク）
-- **仮想カメラ出力**: Linux `v4l2loopback`（`V4L2_PIX_FMT_YUV420`, `exclusive_caps=1` 前提）
+### 5.1 Linux PC CLI（`pc/`）
+- **言語 / 構成**: Zig `0.17.1` + 外部公式 `translate-c`（`build.zig.zon`）+ `libavcodec` / `libavutil` / `libswscale`
+- **仮想カメラ出力**: `v4l2loopback`（`V4L2_PIX_FMT_YUV420`, `exclusive_caps=1`）
+- **配布ビルド**: `-Doptimize=ReleaseFast -Dcpu=baseline`（ストリップ有効）で全 x86_64 CPU 互換とする。
+- **CLI オプション**:
+  ```text
+  yoricamera [options]
+    --device <path>          出力先 V4L2 デバイス（既定: /dev/video10）
+    --port <num>             ADB forward 用ローカル TCP ポート（既定: 12345）
+    --serial <id>            複数端末接続時の ADB デバイスシリアル
+    --preview-socket <path>  GUI プレビュー送出用 Unix ソケットパス
+    --status-json            GUI 連携用 NDJSON ステータスを stdout へ出力
+    --verbose, -v            デバッグログ表示
+    --no-adb                 adb forward を省略して 127.0.0.1:<port> へ直接接続
+    --help, -h               ヘルプ表示
+  ```
 
-### 5.2 CLI インターフェース案（MVP）
-```text
-yoricamera [options]
-  --device <path>     出力先 V4L2 デバイス（既定: /dev/video10）
-  --port <num>        ADB forward 用のローカル TCP ポート（既定: 12345）
-  --serial <id>       複数端末接続時の ADB デバイスシリアル（省略時は単一接続端末）
-  --verbose           デバッグログ（フレーム・回転・再接続詳細）を表示
-  --help              ヘルプ表示
-```
+### 5.2 Windows 11 CLI & COM DLL（`win/`）
+- **言語 / 構成**: Zig `0.17.1` + C++20 COM DLL（`YoriCameraVcam.dll`）+ Microsoft H.264 MFT デコーダ + `MFCreateVirtualCamera`
+- **IPC**: 名前付きパイプ `\\.\pipe\YoriCameraVideo` で `yoricamera.exe` から Session 0 の `FrameServer` へ NV12 フレームを転送（通常ユーザー権限で配信可能）。
+- **CLI オプション**:
+  ```text
+  yoricamera.exe [options]
+    -p, --port <PORT>       ADB forward 用ローカル TCP ポート（既定: 12345）
+    -s, --serial <SERIAL>   ADB デバイスシリアル
+        --width <W>         出力キャンバス幅（偶数 >= 160、既定: 1920）
+        --height <H>        出力キャンバス高さ（偶数 >= 120、既定: 1080）
+        --name <NAME>       仮想カメラ表示名（既定: YoriCamera）
+        --adb <PATH>        adb.exe の明示パス（既定: 自動検出）
+        --no-adb            adb forward を省略
+        --all-users         全ユーザー向け仮想カメラ登録（要管理者権限）
+        --status-json       GUI 連携用 NDJSON ステータスを stdout へ出力
+    -v, --verbose           FPS・パケット診断ログ表示
+    -h, --help              ヘルプ表示
+  ```
 
-### 5.3 接続・デコード・出力フロー
-1. **ADB 自動転送**: 起動時に `adb [-s <serial>] forward tcp:<port> localabstract:yoricamera_video` を自動実行する。
-2. **TCP 接続 & パケット受信**: `127.0.0.1:<port>` に接続し、`docs/protocol.md` の 14 バイトヘッダー＋ペイロードを正確に読み出す。
-3. **低遅延デコード**:
-   - `AVCodecContext` に `AV_CODEC_FLAG_LOW_DELAY` を設定する。
-   - 接続直後は有効な `CONFIG`（SPS/PPS）と `KEYFRAME` を受け取ってからデコードを開始し、破損フレーム出力を防ぐ。
-4. **フォーマット変換・回転・V4L2 出力**:
-   - デコード出力がすでに `AV_PIX_FMT_YUV420P` かつ回転 `0°` でストライドが密（packed）な場合は不要な変換を避ける。
-   - ピクセルフォーマットが異なる場合は `libswscale` で `AV_PIX_FMT_YUV420P` へ変換する。
-   - `rotation` ヘッダー（`0/1/2/3`）に応じて、必要時は YUV420P プレーン単位で 90°/180°/270° 回転を適用して正立映像として出力する。
-   - 初回フレーム受信時および解像度／向き変化時に `VIDIOC_S_FMT` で `v4l2loopback` の出力サイズと `V4L2_PIX_FMT_YUV420` を設定・更新する。
-5. **自動再接続**:
-   - USB ケーブル抜け、`adb` 切断、ソケット EOF、不正ヘッダー検出時はデコーダ／TCP ソケットを安全に解放し、指数バックオフまたは一定間隔（例: 1 秒）で `adb forward` 実行から接続リトライを継続する。
-   - `SIGINT` / `SIGTERM` 受信時はリソースを解放してクリーンに終了する。
+### 5.3 PC ネイティブ GUI（`desktop/`）
+- **言語 / UI**: Rust（edition 2024）+ `iced` 0.14
+- **責務**:
+  - 配信バックエンド（`yoricamera` / `yoricamera.exe`）の起動・監視・異常終了検知
+  - プレビュー IPC 受信およびシステムトレイ常駐
+  - `yoricamera_ctrl` 経由のスマホカメラリモート操作
+  - ユーザー操作時または明示有効化時のみの GitHub Releases 更新確認（SHA-256 必須検証）および Google Platform-Tools 自動取得

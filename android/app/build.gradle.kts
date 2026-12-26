@@ -1,9 +1,45 @@
+import java.io.File
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
 }
+
+val localProps = Properties().apply {
+  val propsFile = rootProject.file("local.properties")
+  if (propsFile.isFile) {
+    propsFile.inputStream().use { load(it) }
+  }
+}
+
+fun resolveSigningValue(envName: String, propName: String): String? {
+  return System.getenv(envName)?.trim()?.takeIf { it.isNotEmpty() }
+    ?: localProps.getProperty(propName)?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+fun resolveKeystoreFile(rawPath: String?): File {
+  val home = System.getProperty("user.home")
+  val path = rawPath ?: "$home/yoricamera-release.jks"
+  return if (path.startsWith("~/")) {
+    File(home, path.removePrefix("~/"))
+  } else {
+    File(path)
+  }
+}
+
+val releaseStoreFile = resolveKeystoreFile(
+  resolveSigningValue("YORICAMERA_KEYSTORE_PATH", "yoricamera.storeFile"),
+)
+val releaseStorePassword = resolveSigningValue("YORICAMERA_KEYSTORE_PASSWORD", "yoricamera.storePassword")
+val releaseKeyAlias = resolveSigningValue("YORICAMERA_KEY_ALIAS", "yoricamera.keyAlias")
+val releaseKeyPassword = resolveSigningValue("YORICAMERA_KEY_PASSWORD", "yoricamera.keyPassword")
+  ?: releaseStorePassword
+val hasReleaseSigning = releaseStoreFile.isFile &&
+  !releaseStorePassword.isNullOrEmpty() &&
+  !releaseKeyAlias.isNullOrEmpty() &&
+  !releaseKeyPassword.isNullOrEmpty()
 
 android {
   namespace = "dev.yoricamera.app"
@@ -13,14 +49,28 @@ android {
     applicationId = "dev.yoricamera.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 4
-    versionName = "0.2.2"
+    versionCode = 5
+    versionName = "0.2.3"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+  }
+
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = releaseStoreFile
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    }
   }
 
   buildTypes {
     release {
       isMinifyEnabled = false
+      if (hasReleaseSigning) {
+        signingConfig = signingConfigs.getByName("release")
+      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }
@@ -47,6 +97,18 @@ android {
 kotlin {
   compilerOptions {
     jvmTarget.set(JvmTarget.JVM_17)
+  }
+}
+
+tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
+  doFirst {
+    if (!hasReleaseSigning) {
+      throw org.gradle.api.GradleException(
+        "Release signing is not configured. Set YORICAMERA_KEYSTORE_PATH / YORICAMERA_KEYSTORE_PASSWORD / " +
+          "YORICAMERA_KEY_ALIAS (/ YORICAMERA_KEY_PASSWORD) or add yoricamera.storeFile, yoricamera.storePassword, " +
+          "yoricamera.keyAlias (, yoricamera.keyPassword) to android/local.properties.",
+      )
+    }
   }
 }
 

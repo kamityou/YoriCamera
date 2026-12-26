@@ -148,6 +148,16 @@ class VideoSocketServer(
                 break
             }
 
+            if (!LocalSocketAuth.isAuthorizedClient(client)) {
+                val peerUid = LocalSocketAuth.getPeerUidOrNull(client)
+                Log.w(TAG, "Rejected unauthorized client on localabstract:${YoriProtocol.SOCKET_NAME} (uid=$peerUid)")
+                try {
+                    client.close()
+                } catch (_: IOException) {
+                }
+                continue
+            }
+
             Log.i(TAG, "PC client connected on localabstract:${YoriProtocol.SOCKET_NAME}")
             var attached = false
             synchronized(writeLock) {

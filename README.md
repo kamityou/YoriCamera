@@ -6,11 +6,11 @@
 
 <p align="center">
   Android スマートフォンを <strong>USB デバッグ（ADB）経由</strong> で Linux / Windows 11 PC の仮想 Web カメラとして利用する、<br />
-  完全無料・透かしなし・オフライン完結のカメラアプリです。
+  完全無料・透かしなしのローカル USB 接続カメラアプリです。
 </p>
 
 <p align="center">
-  <a href="https://github.com/kamityou/YoriCamera/releases/latest">最新リリースをダウンロード（v0.2.2）</a>
+  <a href="https://github.com/kamityou/YoriCamera/releases/latest">最新リリースをダウンロード（v0.2.3）</a>
   ·
   <a href="docs/SPEC.md">仕様書</a>
   ·
@@ -23,7 +23,9 @@
 
 ## 主な特徴
 
-- **プライバシー重視（完全オフライン）**: Android 側は `LocalServerSocket("yoricamera_video")` と制御用 `yoricamera_ctrl` のみを使用し、`INTERNET` 権限を一切要求しません。
+- **プライバシー重視（映像・制御は完全オフライン）**:
+  - 映像配信（`yoricamera_video`）とリモート制御（`yoricamera_ctrl`）は **ローカル USB ADB 完結** で、Android アプリは `INTERNET` 権限を一切要求しません（さらに接続元 UID 検証で他アプリからの接続を遮断）。
+  - PC GUI の「更新を確認」（既定では自動確認 OFF・ユーザー操作または設定 ON 時のみ GitHub Releases API へアクセス）および「ADB を自動セットアップ」（手動実行時のみ Google 公式 URL から取得）に限り、任意で HTTPS 通信を使用します。
 - **低遅延パイプライン**:
   - **Linux**: `Camera2` → `MediaCodec`（H.264 ゼロコピー Surface）→ USB ADB → `libavcodec`（`AV_CODEC_FLAG_LOW_DELAY`）→ `v4l2loopback`（`V4L2_PIX_FMT_YUV420`）
   - **Windows 11**: `Camera2` → `MediaCodec` → USB ADB → Windows 標準 `CLSID_MSH264DecoderMFT`（低遅延 NV12 デコード・外部 FFmpeg 不要）→ `MFCreateVirtualCamera` / Windows FrameServer（OBS / Discord / Windows カメラ / ブラウザ全対応・サードパーティ製ドライバ不要）
@@ -33,22 +35,22 @@
 - **待機中ロゴ画面**: スマホ未接続・待機時は真っ暗ではなく、YoriCamera のロゴとステータス画面を表示します（Windows 11 / Linux 仮想カメラ・PC GUI 共通）。
 - **PC ネイティブ GUI & リモート操作**: Rust + `iced` 0.14 製の共通 GUI から、ライブプレビュー・レンズ / 解像度 / FPS / ビットレートのリモート切替・トレイ常駐・USB 自動配信を操作できます。
 - **ADB 自動セットアップ & 自動アップデート**:
-  - PC GUI / Windows インストーラーから Google 公式 Platform-Tools をワンクリックで取得できます。
-  - GitHub Releases の更新確認・SHA-256 検証・更新適用に対応しています（Windows は OS 標準 SChannel TLS、Linux は `rustls`）。接続中の Android 端末へ USB 経由（`adb install -r`）で APK を更新できるため、Android 側の `INTERNET` 権限ゼロを維持します。
+  - PC GUI / Windows インストーラーから Google 公式 Platform-Tools をワンクリックで取得できます（手動実行時のみ HTTPS 通信）。
+  - GitHub Releases の更新確認・`SHA256SUMS.txt` 必須検証（フェイルクローズ）・更新適用に対応しています（起動時自動確認は既定 OFF。Windows は OS 標準 SChannel TLS、Linux は `rustls`）。接続中の Android 端末へ USB 経由（`adb install -r`）で APK を更新できるため、Android 側の `INTERNET` 権限ゼロを維持します。
 - **堅牢な自動復帰**: 起動・再接続時に自動で `adb forward` を実行し、ケーブル抜き差しやアプリ再起動・OBS / Discord 接続中の設定変更から暗転なしで自動復帰します。
 
 ---
 
 ## ダウンロード（最新版）
 
-[**GitHub Releases（最新版）**](https://github.com/kamityou/YoriCamera/releases/latest) から各環境向けの配布ファイルを取得できます（現行バージョン: **`v0.2.2`**）。
+[**GitHub Releases（最新版）**](https://github.com/kamityou/YoriCamera/releases/latest) から各環境向けの配布ファイルを取得できます（現行バージョン: **`v0.2.3`**）。
 
 | プラットフォーム | ファイル名 | 内容 |
 | --- | --- | --- |
 | **Windows 11 (x64)** | `YoriCamera-Setup-vX.Y.Z-x86_64.exe` | 単一 `.exe` インストーラー（GUI・CLI・仮想カメラ DLL・アンインストーラー同梱） |
 | **Debian 13 / Ubuntu 24.04 (x64)** | `yoricamera_X.Y.Z_debian13_amd64.deb`<br />`yoricamera_X.Y.Z_ubuntu2404_amd64.deb` | ネイティブ `.deb` パッケージ（`apt` で依存解決・`v4l2loopback` 設定・アイコン・GUI/CLI を一括導入） |
 | **Arch / CachyOS (x64)** | [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) | ソースビルド型 `PKGBUILD`（`makepkg -si` で `pacman` 管理導入・AUR 対応） |
-| **Android (7.0+ / API 24+)** | `YoriCamera-vX.Y.Z-android-debug.apk` | Linux / Windows 11 共通 Android アプリ |
+| **Android (7.0+ / API 24+)** | `YoriCamera-vX.Y.Z-android.apk` | Linux / Windows 11 共通 Android アプリ（正式リリース署名） |
 | **Linux 汎用 (x86_64)** | `YoriCamera-vX.Y.Z-linux-x86_64.tar.gz` | Linux PC CLI / GUI ビルド済みアーカイブ |
 | **検証用ハッシュ** | `SHA256SUMS.txt` | 配布ファイルの SHA-256 チェックサム（GUI 自動更新でも検証） |
 
@@ -73,7 +75,8 @@
 - [`packaging/`](packaging/) — Linux ネイティブパッケージ定義（`arch/PKGBUILD`・`deb/build-deb.sh`・`common/` `v4l2loopback` 設定）
 - [`.github/workflows/release-linux.yml`](.github/workflows/release-linux.yml) — GitHub Releases 公開時に Debian 13 / Ubuntu 24.04 `.deb` を自動ビルド・添付するワークフロー
 - [`assets/`](assets/) — 共通アプリアイコン（`yoricamera-256.png` / `yoricamera.ico`）
-- [`docs/SPEC.md`](docs/SPEC.md) — 要件・MVP 範囲・UI レイアウト仕様
+- [`LICENSE`](LICENSE) / [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt) — MIT ライセンスおよびサードパーティ依存の帰属表示
+- [`docs/SPEC.md`](docs/SPEC.md) — 要件・機能構成・UI レイアウト仕様
 - [`docs/protocol.md`](docs/protocol.md) — 通信プロトコル仕様（Single Source of Truth）
 - [`DESIGN.md`](DESIGN.md) — Android UI デザインシステム
 
@@ -85,12 +88,12 @@ Windows 11（Build 22000 以降）標準の `MFCreateVirtualCamera` と Microsof
 
 ### 1. インストール（推奨: 単一 `.exe` インストーラー）
 
-1. [GitHub Releases](https://github.com/kamityou/YoriCamera/releases/latest) から **`YoriCamera-Setup-vX.Y.Z-x86_64.exe`** と **`YoriCamera-vX.Y.Z-android-debug.apk`** をダウンロードします。
+1. [GitHub Releases](https://github.com/kamityou/YoriCamera/releases/latest) から **`YoriCamera-Setup-vX.Y.Z-x86_64.exe`** と **`YoriCamera-vX.Y.Z-android.apk`** をダウンロードします。
 2. `YoriCamera-Setup-vX.Y.Z-x86_64.exe` をダブルクリックして実行します。
    - UAC 承認後、`C:\Program Files\YoriCamera\` への配置・仮想カメラ COM 登録（`FrameServer` の停止 / 権限設定 / 再起動・ロック中 DLL の自動退避更新）・ADB 未導入時の自動セットアップ（Google 公式 Platform-Tools）・ショートカット作成・Windows 11「設定 → アプリ」へのアンインストーラー登録まで 1 クリックで完了します。
    - 既存バージョンの上書きインストールにも対応しています。
    - 初回実行時に Windows SmartScreen（「Windows によって PC が保護されました」）が表示された場合は、**「詳細情報」→「実行」** を選択してください。
-3. Android 端末を **USB デバッグ有効** で接続し、APK をインストールします（PC GUI の更新機能からの USB 導入、または `adb install -r YoriCamera-vX.Y.Z-android-debug.apk` でも導入できます）。
+3. Android 端末を **USB デバッグ有効** で接続し、APK をインストールします（PC GUI の更新機能からの USB 導入、または `adb install -r YoriCamera-vX.Y.Z-android.apk` でも導入できます）。
 
 > **ADB について**: インストーラーおよび GUI 内の **「ADB を自動セットアップ」** ボタンから Google 公式 Platform-Tools を自動取得できます。既存の `adb.exe` も同フォルダ・`platform-tools\`・`%LOCALAPPDATA%\YoriCamera\platform-tools\`・`PATH`・Android SDK・WinGet から自動検出されます。
 
@@ -136,6 +139,7 @@ yoricamera.exe [options]
       --adb <PATH>        adb.exe のパスを明示指定（既定: 自動検出）
       --no-adb            `adb forward` を省略し 127.0.0.1:<port> へ直接接続
       --all-users         全ユーザー向けに仮想カメラを登録（要管理者権限）
+      --status-json       GUI 連携用の NDJSON ステータスを stdout へ出力
   -v, --verbose           FPS・解像度・回転などの診断ログを表示
   -h, --help              ヘルプ表示
 ```
@@ -172,12 +176,13 @@ cd packaging/arch && makepkg -si
 - アンインストールは `sudo pacman -Rns yoricamera` で綺麗に戻せます。
 
 ### 2. Android アプリのインストール
-[GitHub Releases](https://github.com/kamityou/YoriCamera/releases/latest) から `YoriCamera-vX.Y.Z-android-debug.apk` を取得し、`adb install -r`（または PC GUI 内の更新機能）で導入します。ソースからビルドする場合:
+[GitHub Releases](https://github.com/kamityou/YoriCamera/releases/latest) から `YoriCamera-vX.Y.Z-android.apk` を取得し、`adb install -r`（または PC GUI 内の更新機能）で導入します。ソースからデバッグ版をビルドする場合:
 ```bash
 cd android
 ./gradlew testDebugUnitTest assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+リリース署名ビルド（`./gradlew assembleRelease`）を行う場合は、環境変数（`YORICAMERA_KEYSTORE_PATH` / `YORICAMERA_KEYSTORE_PASSWORD` / `YORICAMERA_KEY_ALIAS` / `YORICAMERA_KEY_PASSWORD`）または Git 管理外の `android/local.properties` に `yoricamera.storeFile`・`yoricamera.storePassword`・`yoricamera.keyAlias`・`yoricamera.keyPassword` を設定してください。
 
 ### 3. 配信開始
 1. Android を USB デバッグ有効で PC に接続し、**YoriCamera** アプリを起動します。
@@ -192,12 +197,14 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ```text
 yoricamera [options]
-  --device <path>     出力先 V4L2 デバイス（既定: /dev/video10）
-  --port <num>        ADB forward 用のローカル TCP ポート（既定: 12345）
-  --serial <id>       複数端末接続時の ADB デバイスシリアル
-  --verbose, -v       デバッグログ（フレーム・回転・再接続詳細）を表示
-  --no-adb            `adb forward` を省略し 127.0.0.1:<port> へ直接接続（テスト用）
-  --help, -h          ヘルプ表示
+  --device <path>          出力先 V4L2 デバイス（既定: /dev/video10）
+  --port <num>             ADB forward 用のローカル TCP ポート（既定: 12345）
+  --serial <id>            複数端末接続時の ADB デバイスシリアル
+  --preview-socket <path>  GUI プレビュー送出用の Unix ソケットパス
+  --status-json            GUI 連携用の NDJSON ステータスを stdout へ出力
+  --verbose, -v            デバッグログ（フレーム・回転・再接続詳細）を表示
+  --no-adb                 `adb forward` を省略し 127.0.0.1:<port> へ直接接続（テスト用）
+  --help, -h               ヘルプ表示
 ```
 
 ### 開発者向け: Linux ソースからの手動ビルド & パッケージ生成
@@ -230,11 +237,11 @@ Debian / Ubuntu 上でローカル `.deb` を生成する場合:
 ./packaging/deb/build-deb.sh
 ```
 
-CLI 単体を手動ビルドする場合:
+CLI 単体を手動ビルドする場合（他 PC へバイナリを持ち運ぶ場合は `-Dcpu=baseline` を付けてください）:
 ```bash
 cd pc
-zig build test
-zig build -Doptimize=ReleaseFast
+zig build test -Dcpu=baseline
+zig build -Doptimize=ReleaseFast -Dcpu=baseline
 ```
 `v4l2loopback` を手動ロードする場合:
 ```bash
@@ -251,7 +258,7 @@ Rust + `iced` 0.14（MIT ライセンス・完全ネイティブ・GPU 描画）
 - **リアルタイム映像プレビュー**（Linux は Unix ソケット、Windows 11 は名前付きパイプから重複デコードなしで表示）
 - **待機中ロゴ表示**（未接続・待機時も YoriCamera のロゴと案内を表示）
 - **スマホカメラのリモート操作**（`yoricamera_ctrl` 経由でレンズ・720p/1080p・30/60fps・2M/4M/8M を PC 側から直接切替）
-- **アップデート機能**（**「更新を確認」** / **「起動時に更新を確認」** — GitHub Releases の SemVer 比較と `SHA256SUMS.txt` 検証に対応。Windows は SChannel TLS + `.exe` インストーラー連携、Debian/Ubuntu は `.deb` + `pkexec apt-get install` ネイティブ更新、Arch 系は `pacman`/AUR 案内、USB 経由での Android APK 更新にも対応）
+- **アップデート機能**（**「更新を確認」** / **「起動時に更新を確認」**（既定 OFF）— GitHub Releases の SemVer 比較と `SHA256SUMS.txt` 必須検証に対応。Windows は SChannel TLS + `.exe` インストーラー連携、Debian/Ubuntu は `.deb` + `pkexec apt-get install` ネイティブ更新、Arch 系は `pacman`/AUR 案内、USB 経由での Android APK 更新にも対応）
 - **ADB 自動セットアップ**（**「ADB を自動セットアップ」** ボタンで Google 公式 Platform-Tools をワンクリック導入）
 - **システムトレイ常駐 & USB 自動配信**（ウィンドウを閉じてもバックグラウンド配信を継続、共通アプリアイコン対応）
 
@@ -293,3 +300,8 @@ install -Dm644 yoricamera.desktop ~/.local/share/applications/yoricamera.desktop
   旧 `v0.2.1` の Windows ビルドでの既知不具合です。`v0.2.2` で OS 標準 SChannel に対応済みのため、[GitHub Releases](https://github.com/kamityou/YoriCamera/releases/latest) から `v0.2.2` 以降のインストーラーを手動で上書きインストールしてください。
 - **ADB が見つからない／スマホが認識されない**  
   データ転送対応の USB ケーブルで接続し、スマホ側で「USB デバッグ」と PC の接続許可を有効にしてください。`adb` が未導入の場合は GUI の **「ADB を自動セットアップ」** ボタンを使用してください。
+
+### 既知の制限・ライセンス
+- **対応外環境**: Windows 10（`MFCreateVirtualCamera` 非対応）、macOS、マイク音声転送、背景ぼかしは現時点で非対応です。
+- **Android APK の署名について**: `v0.2.3` 以降の配布 APK（`YoriCamera-vX.Y.Z-android.apk`）は正式リリース署名ビルド（`debuggable=false`）です。`v0.2.2` 以前のデバッグ署名版（`*-android-debug.apk`）が入っている端末へ初めて移行する場合は、一度旧アプリをアンインストールしてからインストールしてください。
+- **ライセンス**: 本体ソースコードは [MIT License](LICENSE) です。同梱・動的リンクするサードパーティ依存の詳細は [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) をご確認ください。

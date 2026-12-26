@@ -1,6 +1,6 @@
 # Maintainer: kamityou <145241295+kamityou@users.noreply.github.com>
 pkgname=yoricamera
-pkgver=0.2.2
+pkgver=0.2.3
 pkgrel=1
 pkgdesc='Use your Android smartphone as a low-latency USB (ADB) webcam without INTERNET permission'
 arch=('x86_64')
@@ -44,6 +44,8 @@ build() {
   cd "${srcdir}/YoriCamera-${pkgver}/desktop"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR="${srcdir}/cargo-target"
+  local cargo_home_dir="${CARGO_HOME:-${HOME}/.cargo}"
+  export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }--remap-path-prefix=${cargo_home_dir}=/cargo --remap-path-prefix=${srcdir}=/src --remap-path-prefix=${HOME}=/build"
   cargo build --release --frozen
 }
 
@@ -86,6 +88,9 @@ package() {
 
   if [ -f "LICENSE" ]; then
     install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+  if [ -f "THIRD_PARTY_NOTICES.txt" ]; then
+    install -Dm644 "THIRD_PARTY_NOTICES.txt" "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_NOTICES.txt"
   fi
   install -Dm644 "README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
 }

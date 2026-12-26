@@ -29,6 +29,9 @@ if [ ! -x "$CARGO_BIN" ]; then
     CARGO_BIN="$(command -v cargo)"
 fi
 WRAP_DIR="$DESKTOP_DIR/target/.zig-win-wrap"
+CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+REMAP_FLAGS="--remap-path-prefix=${CARGO_HOME_DIR}=/cargo --remap-path-prefix=${HOME}=/build --remap-path-prefix=${REPO_DIR}=/src"
+export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }${REMAP_FLAGS}"
 export PATH="$WRAP_DIR:$PATH"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="$WRAP_DIR/zig-win-cc.sh"
 export CC_x86_64_pc_windows_gnu="$WRAP_DIR/zig-win-cc.sh"
@@ -41,12 +44,14 @@ STUB_EXE="$INSTALLER_DIR/target/x86_64-pc-windows-gnu/release/yoricamera-setup.e
 GUI_EXE="$DESKTOP_DIR/target/x86_64-pc-windows-gnu/release/yoricamera-gui.exe"
 CLI_EXE="$REPO_DIR/win/zig-out/bin/yoricamera.exe"
 VCAM_DLL="$REPO_DIR/win/zig-out/bin/YoriCameraVcam.dll"
+LICENSE_FILE="$REPO_DIR/LICENSE"
+NOTICES_FILE="$REPO_DIR/THIRD_PARTY_NOTICES.txt"
 OUT_EXE="$OUT_DIR/YoriCamera-Setup-v${VERSION}-x86_64.exe"
 
-python3 - "$STUB_EXE" "$GUI_EXE" "$CLI_EXE" "$VCAM_DLL" "$OUT_EXE" <<'PY'
+python3 - "$STUB_EXE" "$GUI_EXE" "$CLI_EXE" "$VCAM_DLL" "$LICENSE_FILE" "$NOTICES_FILE" "$OUT_EXE" <<'PY'
 import os, struct, sys, zipfile
 
-stub_path, gui_path, cli_path, dll_path, out_path = sys.argv[1:6]
+stub_path, gui_path, cli_path, dll_path, license_path, notices_path, out_path = sys.argv[1:8]
 with open(stub_path, "rb") as f:
     stub = f.read()
 
@@ -55,6 +60,10 @@ with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslev
     zf.write(gui_path, "yoricamera-gui.exe")
     zf.write(cli_path, "yoricamera.exe")
     zf.write(dll_path, "YoriCameraVcam.dll")
+    if os.path.isfile(license_path):
+        zf.write(license_path, "LICENSE")
+    if os.path.isfile(notices_path):
+        zf.write(notices_path, "THIRD_PARTY_NOTICES.txt")
 
 with open(tmp_zip, "rb") as f:
     payload = f.read()

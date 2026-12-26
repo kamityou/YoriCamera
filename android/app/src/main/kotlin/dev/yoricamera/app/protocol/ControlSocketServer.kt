@@ -107,6 +107,16 @@ class ControlSocketServer(
                 break
             }
 
+            if (!LocalSocketAuth.isAuthorizedClient(client)) {
+                val peerUid = LocalSocketAuth.getPeerUidOrNull(client)
+                Log.w(TAG, "Rejected unauthorized control client on localabstract:${ControlProtocol.CTRL_SOCKET_NAME} (uid=$peerUid)")
+                try {
+                    client.close()
+                } catch (_: IOException) {
+                }
+                continue
+            }
+
             Log.i(TAG, "Control client connected on localabstract:${ControlProtocol.CTRL_SOCKET_NAME}")
             synchronized(writeLock) {
                 closeActiveClientLocked()

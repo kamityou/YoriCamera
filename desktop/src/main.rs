@@ -826,9 +826,9 @@ impl YoriDesktopApp {
             .style(theme::preview_stage_container);
 
         let footer_info = if let Some((pw, ph)) = self.preview_dims {
-            format!("プレビュー表示: {pw}×{ph}  ·  完全オフライン USB ADB 接続")
+            format!("プレビュー表示: {pw}×{ph}  ·  映像・制御: ローカル USB ADB 完結")
         } else {
-            "完全オフライン USB ADB 接続  ·  INTERNET 権限なし".to_string()
+            "映像・制御: ローカル USB ADB 完結  ·  Android 側 INTERNET 権限なし".to_string()
         };
 
         let mut pane = column![top_bar]

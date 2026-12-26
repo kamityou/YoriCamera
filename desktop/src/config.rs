@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
-fn default_true() -> bool {
-    true
+fn default_false() -> bool {
+    false
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,7 +17,7 @@ pub struct AppConfig {
     pub auto_start_on_usb: bool,
     pub minimize_to_tray: bool,
     pub preferred_serial: Option<String>,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub auto_check_updates: bool,
 }
 
@@ -33,7 +33,7 @@ impl Default for AppConfig {
             auto_start_on_usb: true,
             minimize_to_tray: true,
             preferred_serial: None,
-            auto_check_updates: true,
+            auto_check_updates: false,
         }
     }
 }
@@ -106,7 +106,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_config_without_auto_check_defaults_true() {
+    fn legacy_config_without_auto_check_defaults_false() {
         let legacy = r#"{
             "video_port": 12345,
             "ctrl_port": 12346,
@@ -119,6 +119,6 @@ mod tests {
             "preferred_serial": null
         }"#;
         let parsed: AppConfig = serde_json::from_str(legacy).unwrap();
-        assert!(parsed.auto_check_updates);
+        assert!(!parsed.auto_check_updates);
     }
 }

@@ -34,23 +34,21 @@ rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR"
 
 TARBALL="$WORK_DIR/yoricamera-${VERSION}.tar.gz"
-echo "==> Creating source tarball from current tree (version ${VERSION})..."
-tar -czf "$TARBALL" \
-  -C "$REPO_DIR" \
-  --transform="s,^\.,YoriCamera-${VERSION}," \
-  --exclude='./.git' \
-  --exclude='./dist' \
-  --exclude='./moto_g86_opt' \
-  --exclude='./android/.gradle' \
-  --exclude='./android/app/build' \
-  --exclude='./android/build' \
-  --exclude='./desktop/target' \
-  --exclude='./desktop/installer/target' \
-  --exclude='./pc/.zig-cache' \
-  --exclude='./pc/zig-out' \
-  --exclude='./win/.zig-cache' \
-  --exclude='./win/zig-out' \
-  .
+echo "==> Creating source tarball from git-tracked files (version ${VERSION})..."
+if [ -n "$(git -C "$REPO_DIR" status --porcelain --untracked-files=no)" ]; then
+  # Include uncommitted tracked changes while strictly excluding untracked/ignored files.
+  git -C "$REPO_DIR" ls-files -z \
+    | tar -czf "$TARBALL" \
+        -C "$REPO_DIR" \
+        --null -T - \
+        --transform="s,^,YoriCamera-${VERSION}/,"
+else
+  git -C "$REPO_DIR" archive \
+    --format=tar.gz \
+    --prefix="YoriCamera-${VERSION}/" \
+    -o "$TARBALL" \
+    HEAD
+fi
 
 cp "$SCRIPT_DIR/yoricamera.install" "$WORK_DIR/yoricamera.install"
 

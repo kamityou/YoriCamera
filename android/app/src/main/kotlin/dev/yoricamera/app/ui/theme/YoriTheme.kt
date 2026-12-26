@@ -14,7 +14,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Design tokens strictly adapted from DESIGN.md §2, §3, and §10 (Tesla-inspired restraint).
+ * YoriCamera Android UI design tokens (see DESIGN.md).
  * - Single chromatic accent: Electric Blue (#3E6AE1)
  * - Translucent Carbon Dark floating surfaces over full-bleed live preview
  * - Zero drop shadows, zero gradients, zero decorative borders
@@ -41,11 +41,11 @@ object YoriShapes {
 }
 
 object YoriMotion {
-    // Tesla 0.33s signature curve from DESIGN.md §10.2
+    // Smooth HUD enter curve (DESIGN.md §6)
     const val HUD_ENTER_MS = 330
     val HudEnterEasing = CubicBezierEasing(0.5f, 0f, 0f, 0.75f)
 
-    // Exit slightly faster than enter with crisp ease-out (emil-design-eng / animate)
+    // Exit slightly faster than enter with crisp ease-out
     const val HUD_EXIT_MS = 220
     val HudExitEasing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 

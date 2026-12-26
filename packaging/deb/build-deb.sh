@@ -90,6 +90,8 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
   echo "==> [2/3] Building Desktop GUI (desktop/) with Cargo..."
   (
     cd "$REPO_DIR/desktop"
+    CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+    export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }--remap-path-prefix=${CARGO_HOME_DIR}=/cargo --remap-path-prefix=${REPO_DIR}=/src --remap-path-prefix=${HOME}=/build"
     cargo test --locked
     cargo build --release --locked
   )
@@ -119,6 +121,9 @@ install -Dm644 "$REPO_DIR/assets/yoricamera-256.png" "$PKGROOT/usr/share/icons/h
 install -Dm644 "$REPO_DIR/packaging/common/modules-load-yoricamera.conf" "$PKGROOT/usr/lib/modules-load.d/yoricamera.conf"
 install -Dm644 "$REPO_DIR/packaging/common/modprobe-yoricamera.conf" "$PKGROOT/usr/lib/modprobe.d/yoricamera.conf"
 install -Dm644 "$REPO_DIR/LICENSE" "$PKGROOT/usr/share/doc/yoricamera/copyright"
+if [ -f "$REPO_DIR/THIRD_PARTY_NOTICES.txt" ]; then
+  install -Dm644 "$REPO_DIR/THIRD_PARTY_NOTICES.txt" "$PKGROOT/usr/share/doc/yoricamera/THIRD_PARTY_NOTICES.txt"
+fi
 install -Dm644 "$REPO_DIR/README.md" "$PKGROOT/usr/share/doc/yoricamera/README.md"
 
 install -Dm755 "$SCRIPT_DIR/postinst" "$PKGROOT/DEBIAN/postinst"
