@@ -17,12 +17,14 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import dev.yoricamera.app.encoder.H264SurfaceEncoder
+import dev.yoricamera.app.protocol.ControlProtocol
+import dev.yoricamera.app.protocol.ControlSocketServer
 import dev.yoricamera.app.protocol.VideoSocketServer
 import dev.yoricamera.app.protocol.YoriProtocol
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -50,6 +52,16 @@ class YoriCameraPipeline(context: Context) {
     private val _uiState = MutableStateFlow(CameraUiState())
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
 
+    private val controlServer = ControlSocketServer(
+        getCurrentState = { _uiState.value },
+        onCommand = { cmd -> handleControlCommand(cmd) },
+    )
+
+    private inline fun updateUiState(transform: (CameraUiState) -> CameraUiState) {
+        val next = _uiState.updateAndGet(transform)
+        controlServer.publishState(next)
+    }
+
     private var previewTexture: SurfaceTexture? = null
     private var previewSurface: Surface? = null
 
@@ -74,6 +86,7 @@ class YoriCameraPipeline(context: Context) {
 
     init {
         socketServer.start()
+        controlServer.start()
         cameraHandler.post {
             discoverLensesLocked()
         }
@@ -175,7 +188,7 @@ class YoriCameraPipeline(context: Context) {
                     cameraDevice != null
 
             activeLens = lens
-            _uiState.update {
+            updateUiState {
                 it.copy(
                     selectedLens = lens,
                     selectedResolution = nextRes,
@@ -212,7 +225,7 @@ class YoriCameraPipeline(context: Context) {
             if (current.selectedResolution == resolution) return@post
 
             val nextFps = resolveFpsForLens(lens, resolution, current.selectedFps)
-            _uiState.update {
+            updateUiState {
                 it.copy(
                     selectedResolution = resolution,
                     selectedFps = nextFps,
@@ -233,7 +246,7 @@ class YoriCameraPipeline(context: Context) {
             if (fps !in lens.supportedFpsFor(current.selectedResolution)) return@post
             if (current.selectedFps == fps) return@post
 
-            _uiState.update { it.copy(selectedFps = fps, errorMessage = null) }
+            updateUiState { it.copy(selectedFps = fps, errorMessage = null) }
             settingsStore.save(lens.type, current.selectedResolution, fps, current.selectedBitrate)
 
             val dev = cameraDevice
@@ -251,7 +264,7 @@ class YoriCameraPipeline(context: Context) {
         cameraHandler.post {
             val current = _uiState.value
             if (current.selectedBitrate == bitrate) return@post
-            _uiState.update { it.copy(selectedBitrate = bitrate, errorMessage = null) }
+            updateUiState { it.copy(selectedBitrate = bitrate, errorMessage = null) }
             settingsStore.save(current.selectedLens?.type, current.selectedResolution, current.selectedFps, bitrate)
 
             if (isActive && hasPermission) {
@@ -272,8 +285,38 @@ class YoriCameraPipeline(context: Context) {
             previewSurface?.release()
             previewSurface = null
             previewTexture = null
+            controlServer.stop()
             socketServer.stop()
             cameraThread.quitSafely()
+        }
+    }
+
+    private fun handleControlCommand(cmd: ControlProtocol.Command) {
+        if (cmd !is ControlProtocol.Command.Set) return
+        cmd.lens?.let { targetType ->
+            cameraHandler.post {
+                val match = _uiState.value.availableLenses.firstOrNull { it.type == targetType }
+                if (match != null) selectLens(match)
+            }
+        }
+        cmd.resolutionLabel?.let { label ->
+            cameraHandler.post {
+                val lens = _uiState.value.selectedLens ?: return@post
+                val match = lens.supportedResolutions.firstOrNull {
+                    it.label.equals(label, ignoreCase = true)
+                }
+                if (match != null) selectResolution(match)
+            }
+        }
+        cmd.fps?.let { fps ->
+            cameraHandler.post {
+                selectFps(fps)
+            }
+        }
+        cmd.bitrate?.let { bitrate ->
+            cameraHandler.post {
+                selectBitrate(bitrate)
+            }
         }
     }
 
@@ -306,7 +349,7 @@ class YoriCameraPipeline(context: Context) {
             updateRotationInSocketServer(defaultLens)
         }
 
-        _uiState.update {
+        updateUiState {
             it.copy(
                 availableLenses = lenses,
                 selectedLens = defaultLens,
@@ -329,7 +372,7 @@ class YoriCameraPipeline(context: Context) {
 
         generation += 1
         val currentGen = generation
-        _uiState.update { it.copy(isReconfiguring = true, errorMessage = null) }
+        updateUiState { it.copy(isReconfiguring = true, errorMessage = null) }
 
         val res = _uiState.value.selectedResolution
         val canReuseEncoder = reuseEncoderIfSameSize &&
@@ -379,7 +422,7 @@ class YoriCameraPipeline(context: Context) {
                         } else {
                             camera.close()
                         }
-                        _uiState.update {
+                        updateUiState {
                             it.copy(isStreaming = false, isReconfiguring = false, actualFps = 0)
                         }
                     }
@@ -391,7 +434,7 @@ class YoriCameraPipeline(context: Context) {
                         } else {
                             camera.close()
                         }
-                        _uiState.update {
+                        updateUiState {
                             it.copy(
                                 isStreaming = false,
                                 isReconfiguring = false,
@@ -405,7 +448,7 @@ class YoriCameraPipeline(context: Context) {
             )
         } catch (e: CameraAccessException) {
             Log.e(TAG, "openCamera failed", e)
-            _uiState.update {
+            updateUiState {
                 it.copy(
                     isStreaming = false,
                     isReconfiguring = false,
@@ -414,7 +457,7 @@ class YoriCameraPipeline(context: Context) {
             }
         } catch (e: SecurityException) {
             Log.e(TAG, "Camera permission missing", e)
-            _uiState.update {
+            updateUiState {
                 it.copy(isStreaming = false, isReconfiguring = false)
             }
         }
@@ -475,7 +518,7 @@ class YoriCameraPipeline(context: Context) {
                 },
                 onEncoderError = { msg ->
                     cameraHandler.post {
-                        _uiState.update { it.copy(errorMessage = msg, isStreaming = false, isReconfiguring = false) }
+                        updateUiState { it.copy(errorMessage = msg, isStreaming = false, isReconfiguring = false) }
                     }
                 },
             )
@@ -485,7 +528,7 @@ class YoriCameraPipeline(context: Context) {
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start H264SurfaceEncoder", e)
                 fresh.stopAndRelease()
-                _uiState.update {
+                updateUiState {
                     it.copy(
                         isStreaming = false,
                         isReconfiguring = false,
@@ -512,7 +555,7 @@ class YoriCameraPipeline(context: Context) {
                 }
                 captureSession = session
                 applyRepeatingRequestLocked(device, session, lens, fps)
-                _uiState.update {
+                updateUiState {
                     it.copy(isStreaming = true, isReconfiguring = false, errorMessage = null)
                 }
                 // Request an immediate sync frame so the PC client snaps cleanly to the new lens/config.
@@ -530,7 +573,7 @@ class YoriCameraPipeline(context: Context) {
                         return
                     }
                     teardownSessionAndEncoderLocked()
-                    _uiState.update {
+                    updateUiState {
                         it.copy(
                             isStreaming = false,
                             isReconfiguring = false,
@@ -558,7 +601,7 @@ class YoriCameraPipeline(context: Context) {
         } catch (e: Exception) {
             Log.e(TAG, "createCaptureSession threw exception", e)
             teardownSessionAndEncoderLocked()
-            _uiState.update {
+            updateUiState {
                 it.copy(
                     isStreaming = false,
                     isReconfiguring = false,
@@ -596,7 +639,7 @@ class YoriCameraPipeline(context: Context) {
             session.setRepeatingRequest(builder.build(), null, cameraHandler)
         } catch (e: Exception) {
             Log.e(TAG, "setRepeatingRequest failed", e)
-            _uiState.update { it.copy(errorMessage = "プレビュー・配信の開始に失敗しました") }
+            updateUiState { it.copy(errorMessage = "プレビュー・配信の開始に失敗しました") }
         }
     }
 
@@ -621,7 +664,7 @@ class YoriCameraPipeline(context: Context) {
         val enc = activeEncoder
         activeEncoder = null
         enc?.stopAndRelease()
-        _uiState.update { it.copy(isStreaming = false, actualFps = 0) }
+        updateUiState { it.copy(isStreaming = false, actualFps = 0) }
     }
 
     private fun closeCameraDeviceLocked() {
@@ -640,7 +683,7 @@ class YoriCameraPipeline(context: Context) {
         generation += 1
         teardownSessionAndEncoderLocked()
         closeCameraDeviceLocked()
-        _uiState.update { it.copy(isReconfiguring = false) }
+        updateUiState { it.copy(isReconfiguring = false) }
     }
 
     private fun updateRotationInSocketServer(lens: LensOption) {
@@ -665,7 +708,7 @@ class YoriCameraPipeline(context: Context) {
         if (elapsedMs >= 1000L && fpsWindowStartMs.compareAndSet(start, now)) {
             fpsWindowFrames.addAndGet(-count)
             val measured = ((count * 1000L) / elapsedMs).toInt().coerceAtLeast(0)
-            _uiState.update { if (it.actualFps == measured) it else it.copy(actualFps = measured) }
+            updateUiState { if (it.actualFps == measured) it else it.copy(actualFps = measured) }
         }
     }
 

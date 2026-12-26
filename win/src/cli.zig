@@ -9,6 +9,7 @@ pub const Options = struct {
     adb_path: ?[]const u8 = null,
     no_adb: bool = false,
     all_users: bool = false,
+    status_json: bool = false,
     verbose: bool = false,
     show_help: bool = false,
 };
@@ -35,6 +36,7 @@ pub const usage_text =
     \\      --adb <PATH>        Explicit path to adb.exe (default: auto-detect)
     \\      --no-adb            Skip running `adb forward` automatically
     \\      --all-users         Register virtual camera for all users (requires Admin)
+    \\      --status-json       Emit machine-readable NDJSON status events on stdout
     \\  -v, --verbose           Enable periodic FPS and packet diagnostics
     \\  -h, --help              Show this help message
     \\
@@ -54,6 +56,8 @@ pub fn parseArgs(args: []const []const u8) ParseError!Options {
             opts.no_adb = true;
         } else if (std.mem.eql(u8, arg, "--all-users")) {
             opts.all_users = true;
+        } else if (std.mem.eql(u8, arg, "--status-json")) {
+            opts.status_json = true;
         } else if (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--port")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;
@@ -107,6 +111,7 @@ test "parseArgs defaults and custom flags" {
         "--height", "720",
         "--name", "YoriCam2",
         "--adb", "C:\\ADB\\adb.exe",
+        "--status-json",
         "--verbose",
     });
     try std.testing.expectEqual(@as(u16, 23456), custom.port);
@@ -115,6 +120,7 @@ test "parseArgs defaults and custom flags" {
     try std.testing.expectEqual(@as(u32, 720), custom.height);
     try std.testing.expectEqualStrings("YoriCam2", custom.name);
     try std.testing.expectEqualStrings("C:\\ADB\\adb.exe", custom.adb_path.?);
+    try std.testing.expect(custom.status_json);
     try std.testing.expect(custom.verbose);
 }
 

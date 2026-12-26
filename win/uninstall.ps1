@@ -5,8 +5,14 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-Write-Host "[YoriCamera] Stopping running yoricamera.exe instances..."
+Write-Host "[YoriCamera] Stopping running YoriCamera instances..."
+Get-Process -Name "yoricamera-gui" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Get-Process -Name "yoricamera" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+$ShortcutPath = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\YoriCamera.lnk"
+if (Test-Path $ShortcutPath) {
+    Remove-Item -Force $ShortcutPath -ErrorAction SilentlyContinue
+}
 
 $DllDst = Join-Path $InstallDir "YoriCameraVcam.dll"
 if (Test-Path $DllDst) {

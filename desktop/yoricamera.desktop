@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=YoriCamera
+GenericName=Android USB Webcam
+Comment=Use your Android smartphone as a low-latency USB webcam
+Exec=yoricamera-gui
+Icon=camera-web
+Terminal=false
+Categories=AudioVideo;Video;Utility;
+StartupWMClass=yoricamera-gui

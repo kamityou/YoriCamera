@@ -11,6 +11,9 @@ win/.zig-cache/
 win/zig-out/
 win/zig-pkg/
 
+# Rust (desktop/)
+desktop/target/
+
 # Android / Gradle (android/)
 android/.gradle/
 android/.idea/

@@ -47,3 +47,13 @@ int yc_socket_enable_keepalive(int fd);
 int yc_install_signal_handlers(void);
 int yc_should_stop(void);
 void yc_set_active_socket(int fd);
+
+void *yc_preview_start(const char *socket_path);
+void yc_preview_publish_i420(
+    void *handle,
+    const uint8_t *i420_data,
+    uint32_t width,
+    uint32_t height,
+    uint64_t pts_us
+);
+void yc_preview_stop(void *handle);

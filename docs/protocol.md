@@ -116,8 +116,55 @@ sequenceDiagram
 
 ---
 
-## 4. 将来の拡張（スコープ外・予約）
+## 4. 制御チャネル（`yoricamera_ctrl`、v1.1）
 
-- **制御チャネル**: `LocalServerSocket("yoricamera_ctrl")`（`localabstract:yoricamera_ctrl`）
-  - PC 側から解像度・FPS・ビットレート・レンズ切替・カメラ状態取得を行うための双方向チャネル。
-  - 映像遅延やパース複雑化を避けるため、本プロトコル（`yoricamera_video`）とは完全に別ソケットで分離する。
+映像ストリーム（`yoricamera_video`）の低遅延性とパース単純性を保つため、PC 側からのリモート操作・状態同期は完全に別ソケットへ分離する。
+
+### 4.1 トランスポート層
+- **Android 側（サーバー）**: `android.net.LocalServerSocket("yoricamera_ctrl")`
+  - Linux 抽象名前空間 Unix ドメインソケット `localabstract:yoricamera_ctrl` として公開（`INTERNET` 権限不要）。
+  - 同時接続ポリシーは映像チャネルと同様（常に最新 1 クライアントのみ保持し、新規接続時は旧ソケットをクローズ）。
+- **PC 側（クライアント）**:
+  ```bash
+  adb forward tcp:12346 localabstract:yoricamera_ctrl
+  ```
+  - 既定 TCP ポートは `12346`（既定の映像ポート `12345` + 1）。
+
+### 4.2 メッセージ形式（NDJSON）
+- UTF-8 エンコードされた **1 行 1 JSON（`\n` 終端）** とする。1 行の最大長は `65,536` バイト。
+- 未知フィールドは後方互換性のため無視する。
+
+#### Android → PC: `state`（接続直後および状態変更時に送信）
+```json
+{"type":"state","lens":"back","available_lenses":["front","back","wide"],"resolution":"1080p","width":1920,"height":1080,"available_resolutions":["720p","1080p"],"fps":30,"available_fps":[30,60],"bitrate_mbps":4,"actual_fps":30,"streaming":true}
+```
+
+| フィールド | 型 | 値 |
+|---|---|---|
+| `lens` | `string \| null` | `"front"` / `"back"` / `"wide"`（カメラ未初期化時は `null`） |
+| `available_lenses` | `string[]` | 端末で利用可能なレンズ一覧（`"front"`, `"back"`, `"wide"`） |
+| `resolution` | `string` | 選択中の解像度ラベル（`"720p"` / `"1080p"`） |
+| `width`, `height` | `int` | 選択中のエンコード幅・高さ |
+| `available_resolutions` | `string[]` | 選択中レンズで利用可能な解像度ラベル一覧 |
+| `fps` | `int` | 選択中の目標 FPS（`30` / `60`） |
+| `available_fps` | `int[]` | 選択中レンズ・解像度で利用可能な FPS 一覧 |
+| `bitrate_mbps` | `int` | 選択中のビットレート（`2` / `4` / `8`） |
+| `actual_fps` | `int` | Android 側で実測したエンコード FPS |
+| `streaming` | `bool` | エンコーダおよびカメラセッション稼働中か |
+
+#### PC → Android: `get_state` / `set`
+- 最新状態を手動要求:
+  ```json
+  {"type":"get_state"}
+  ```
+- 設定変更（指定されたフィールドのみ適用、`lens` → `resolution` → `fps` → `bitrate_mbps` の順で反映）:
+  ```json
+  {"type":"set","lens":"front"}
+  {"type":"set","resolution":"720p","fps":60,"bitrate_mbps":8}
+  ```
+
+#### Android → PC: `error`
+- 不正 JSON または未対応コマンド受信時に通知:
+  ```json
+  {"type":"error","message":"invalid command"}
+  ```

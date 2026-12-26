@@ -69,6 +69,46 @@ fn cSlice(buf: []const u8) []const u8 {
     return buf;
 }
 
+fn writeJsonEscaped(w: *std.Io.Writer, text: []const u8) void {
+    for (text) |ch| {
+        switch (ch) {
+            '"' => w.writeAll("\\\"") catch {},
+            '\\' => w.writeAll("\\\\") catch {},
+            '\n' => w.writeAll(" ") catch {},
+            '\r' => {},
+            else => w.writeByte(ch) catch {},
+        }
+    }
+}
+
+fn emitStatusSimple(w: *std.Io.Writer, enabled: bool, state: []const u8, detail: ?[]const u8) void {
+    if (!enabled) return;
+    w.print("{{\"type\":\"status\",\"state\":\"{s}\"", .{state}) catch return;
+    if (detail) |d| {
+        w.writeAll(",\"detail\":\"") catch return;
+        writeJsonEscaped(w, d);
+        w.writeAll("\"") catch return;
+    }
+    w.writeAll("}\n") catch return;
+    w.flush() catch {};
+}
+
+fn emitStatusStreaming(
+    w: *std.Io.Writer,
+    src_w: u32,
+    src_h: u32,
+    canvas_w: u32,
+    canvas_h: u32,
+    rot_deg: u16,
+    fps: f64,
+) void {
+    w.print(
+        "{{\"type\":\"status\",\"state\":\"streaming\",\"src_width\":{d},\"src_height\":{d},\"canvas_width\":{d},\"canvas_height\":{d},\"rotation\":{d},\"fps\":{d:.1}}}\n",
+        .{ src_w, src_h, canvas_w, canvas_h, rot_deg, fps },
+    ) catch return;
+    w.flush() catch {};
+}
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
@@ -127,16 +167,20 @@ pub fn main(init: std.process.Init) !void {
         &err_msg,
         err_msg.len,
     ) orelse {
-        try stderr.print("error: {s}\n", .{cSlice(&err_msg)});
+        const msg = cSlice(&err_msg);
+        try stderr.print("error: {s}\n", .{msg});
         try stderr.flush();
+        emitStatusSimple(stdout, opts.status_json, "error", msg);
         std.process.exit(1);
     };
     defer yori_win_runtime_stop(runtime);
 
     err_msg = @splat(0);
     const decoder = yori_h264_decoder_create(&err_msg, err_msg.len) orelse {
-        try stderr.print("error: {s}\n", .{cSlice(&err_msg)});
+        const msg = cSlice(&err_msg);
+        try stderr.print("error: {s}\n", .{msg});
         try stderr.flush();
+        emitStatusSimple(stdout, opts.status_json, "error", msg);
         std.process.exit(1);
     };
     defer yori_h264_decoder_destroy(decoder);
@@ -175,8 +219,10 @@ pub fn main(init: std.process.Init) !void {
             );
             if (rc != 0) {
                 if (!last_adb_err_logged or opts.verbose) {
-                    try stderr.print("[yoricamera] waiting for Android device ({s})\n", .{cSlice(&err_msg)});
+                    const msg = cSlice(&err_msg);
+                    try stderr.print("[yoricamera] waiting for Android device ({s})\n", .{msg});
                     try stderr.flush();
+                    emitStatusSimple(stdout, opts.status_json, "waiting_device", msg);
                     last_adb_err_logged = true;
                 }
                 yori_win_sleep_ms(backoff_ms);
@@ -192,6 +238,7 @@ pub fn main(init: std.process.Init) !void {
                 try stderr.print("[yoricamera] waiting for YoriCamera app on 127.0.0.1:{d}...\n", .{opts.port});
                 try stderr.flush();
             }
+            emitStatusSimple(stdout, opts.status_json, "waiting_app", "waiting for YoriCamera app");
             yori_win_sleep_ms(backoff_ms);
             backoff_ms = @min(backoff_ms * 2, 1500);
             continue;
@@ -322,7 +369,8 @@ pub fn main(init: std.process.Init) !void {
             frames_total += 1;
             frames_window += 1;
 
-            if (decoded.width != last_src_w or decoded.height != last_src_h or hdr.rotation != last_rot) {
+            const dim_changed = decoded.width != last_src_w or decoded.height != last_src_h or hdr.rotation != last_rot;
+            if (dim_changed) {
                 last_src_w = decoded.width;
                 last_src_h = decoded.height;
                 last_rot = hdr.rotation;
@@ -333,29 +381,54 @@ pub fn main(init: std.process.Init) !void {
                 try stderr.flush();
             }
 
-            if (opts.verbose) {
-                const now_ts = std.Io.Clock.awake.now(io);
-                const elapsed_ns = last_stat_ts.durationTo(now_ts).nanoseconds;
-                if (elapsed_ns >= 2 * std.time.ns_per_s) {
-                    const fps = @as(f64, @floatFromInt(frames_window)) * 1e9 / @as(f64, @floatFromInt(elapsed_ns));
-                    try stderr.print(
-                        "[yoricamera] stats: {d:.1} fps (total={d}, src={d}x{d}, rot={d}deg)\n",
-                        .{ fps, frames_total, decoded.width, decoded.height, hdr.rotation.degrees() },
-                    );
-                    try stderr.flush();
+            const now_ts = std.Io.Clock.awake.now(io);
+            const elapsed_ns = last_stat_ts.durationTo(now_ts).nanoseconds;
+            if (opts.status_json and (frames_total == 1 or dim_changed or elapsed_ns >= std.time.ns_per_s)) {
+                const fps: f64 = if (elapsed_ns > 0 and frames_total > 1)
+                    @as(f64, @floatFromInt(frames_window)) * 1e9 / @as(f64, @floatFromInt(elapsed_ns))
+                else
+                    0.0;
+                emitStatusStreaming(
+                    stdout,
+                    decoded.width,
+                    decoded.height,
+                    opts.width,
+                    opts.height,
+                    hdr.rotation.degrees(),
+                    fps,
+                );
+                if (elapsed_ns >= std.time.ns_per_s) {
+                    if (opts.verbose) {
+                        try stderr.print(
+                            "[yoricamera] stats: {d:.1} fps (total={d}, src={d}x{d}, rot={d}deg)\n",
+                            .{ fps, frames_total, decoded.width, decoded.height, hdr.rotation.degrees() },
+                        );
+                        try stderr.flush();
+                    }
                     frames_window = 0;
                     last_stat_ts = now_ts;
                 }
+            } else if (opts.verbose and elapsed_ns >= 2 * std.time.ns_per_s) {
+                const fps = @as(f64, @floatFromInt(frames_window)) * 1e9 / @as(f64, @floatFromInt(elapsed_ns));
+                try stderr.print(
+                    "[yoricamera] stats: {d:.1} fps (total={d}, src={d}x{d}, rot={d}deg)\n",
+                    .{ fps, frames_total, decoded.width, decoded.height, hdr.rotation.degrees() },
+                );
+                try stderr.flush();
+                frames_window = 0;
+                last_stat_ts = now_ts;
             }
         }
 
         if (yori_win_stop_requested() == 0) {
+            emitStatusSimple(stdout, opts.status_json, "waiting_app", "stream disconnected");
             try stderr.print("[yoricamera] stream disconnected, reconnecting...\n", .{});
             try stderr.flush();
             yori_win_sleep_ms(backoff_ms);
         }
     }
 
+    emitStatusSimple(stdout, opts.status_json, "stopped", null);
     try stderr.print("[yoricamera] shutting down virtual camera...\n", .{});
     try stderr.flush();
 }

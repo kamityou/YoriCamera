@@ -40,10 +40,12 @@ pub fn main(init: std.process.Init) !u8 {
         return 2;
     };
 
+    var out_buf: [2048]u8 = undefined;
+    var stdout_writer = Io.File.writer(.stdout(), io, &out_buf);
+    const stdout = &stdout_writer.interface;
+    defer stdout.flush() catch {};
+
     if (cfg.show_help) {
-        var out_buf: [1024]u8 = undefined;
-        var stdout_writer = Io.File.writer(.stdout(), io, &out_buf);
-        const stdout = &stdout_writer.interface;
         try stdout.writeAll(cli.usage_text);
         try stdout.flush();
         return 0;
@@ -51,6 +53,7 @@ pub fn main(init: std.process.Init) !u8 {
 
     if (c.yc_install_signal_handlers() != 0) {
         logf(stderr, "yoricamera: failed to install POSIX signal handlers\n", .{});
+        emitStatusSimple(stdout, cfg.status_json, "error", "failed to install POSIX signal handlers");
         return 1;
     }
 
@@ -65,6 +68,7 @@ pub fn main(init: std.process.Init) !u8 {
                         "  pkexec modprobe v4l2loopback video_nr=10 card_label=\"YoriCamera\" exclusive_caps=1\n",
                     .{ cfg.device, open_errno },
                 );
+                emitStatusSimple(stdout, cfg.status_json, "error", "failed to open v4l2loopback device");
             },
             error.NotOutputDevice => {
                 logf(
@@ -72,6 +76,7 @@ pub fn main(init: std.process.Init) !u8 {
                     "yoricamera: '{s}' does not advertise V4L2_CAP_VIDEO_OUTPUT (is it a physical webcam instead of v4l2loopback?).\n",
                     .{cfg.device},
                 );
+                emitStatusSimple(stdout, cfg.status_json, "error", "device is not v4l2loopback output");
             },
             error.QueryCapsFailed => {
                 logf(
@@ -79,11 +84,15 @@ pub fn main(init: std.process.Init) !u8 {
                     "yoricamera: VIDIOC_QUERYCAP failed on '{s}' (errno={d}).\n",
                     .{ cfg.device, open_errno },
                 );
+                emitStatusSimple(stdout, cfg.status_json, "error", "VIDIOC_QUERYCAP failed");
             },
         }
         return 1;
     };
     defer v4l2_dev.close();
+
+    const preview_srv: ?*anyopaque = if (cfg.preview_socket) |p| c.yc_preview_start(p.ptr) else null;
+    defer if (preview_srv) |srv| c.yc_preview_stop(srv);
 
     logf(
         stderr,
@@ -106,6 +115,7 @@ pub fn main(init: std.process.Init) !u8 {
             const fwd = adb.runForward(gpa, io, cfg.port, cfg.serial) catch |err| {
                 if (!adb_err_logged or cfg.verbose) {
                     logf(stderr, "yoricamera: failed to execute 'adb': {s}; retrying...\n", .{@errorName(err)});
+                    emitStatusSimple(stdout, cfg.status_json, "waiting_device", "adb not found or failed");
                     adb_err_logged = true;
                 }
                 sleepInterruptible(io, backoff_ms);
@@ -126,8 +136,10 @@ pub fn main(init: std.process.Init) !u8 {
                         const detail = std.mem.trim(u8, fail.stderr, " \t\r\n");
                         if (detail.len > 0) {
                             logf(stderr, "yoricamera: adb forward failed ({s}); waiting for USB device...\n", .{detail});
+                            emitStatusSimple(stdout, cfg.status_json, "waiting_device", detail);
                         } else {
                             logf(stderr, "yoricamera: adb forward failed (exit={?d}); waiting for USB device...\n", .{fail.exit_code});
+                            emitStatusSimple(stdout, cfg.status_json, "waiting_device", "waiting for Android USB device");
                         }
                         adb_err_logged = true;
                     }
@@ -160,7 +172,7 @@ pub fn main(init: std.process.Init) !u8 {
         _ = c.yc_socket_enable_keepalive(stream.socket.handle);
         c.yc_set_active_socket(stream.socket.handle);
 
-        const session = runSession(gpa, io, stream, &v4l2_dev, cfg, stderr);
+        const session = runSession(gpa, io, stream, &v4l2_dev, preview_srv, cfg, stdout, stderr);
 
         c.yc_set_active_socket(-1);
         stream.close(io);
@@ -178,6 +190,7 @@ pub fn main(init: std.process.Init) !u8 {
             .instant_eof => {
                 if (!waiting_app_logged or cfg.verbose) {
                     logf(stderr, "yoricamera: connected to 127.0.0.1:{d} but got immediate EOF — waiting for Android app on @{s}...\n", .{ cfg.port, protocol.socket_name });
+                    emitStatusSimple(stdout, cfg.status_json, "waiting_app", "waiting for YoriCamera app");
                     waiting_app_logged = true;
                 }
                 sleepInterruptible(io, 1000);
@@ -189,6 +202,7 @@ pub fn main(init: std.process.Init) !u8 {
                     session.frames_written,
                     backoff_ms,
                 });
+                emitStatusSimple(stdout, cfg.status_json, "waiting_app", @tagName(session.outcome));
                 sleepInterruptible(io, backoff_ms);
                 backoff_ms = @min(backoff_ms + 500, 3000);
             },
@@ -196,16 +210,23 @@ pub fn main(init: std.process.Init) !u8 {
         }
     }
 
+    emitStatusSimple(stdout, cfg.status_json, "stopped", null);
     logf(stderr, "yoricamera: stopped cleanly.\n", .{});
     return 0;
 }
 
 const FrameOutputCtx = struct {
+    io: Io,
     v4l2_dev: *v4l2.Device,
     scaler: *canvas.CanvasScaler,
+    preview_srv: ?*anyopaque,
+    stdout: *Io.Writer,
     stderr: *Io.Writer,
+    status_json: bool,
     verbose: bool,
     frames_written: u64 = 0,
+    window_frames: u64 = 0,
+    last_stat_ts: Io.Timestamp,
     last_rotation: ?protocol.Rotation = null,
 };
 
@@ -219,10 +240,38 @@ fn onDecodedFrame(ctx: *FrameOutputCtx, frame: decoder_mod.DecodedFrame) anyerro
         target.height,
     );
     try ctx.v4l2_dev.writeRawFrame(out_yuv);
+    if (ctx.preview_srv) |srv| {
+        c.yc_preview_publish_i420(srv, out_yuv.ptr, target.width, target.height, frame.pts_us);
+    }
     ctx.frames_written += 1;
+    ctx.window_frames += 1;
 
     const rot_changed = ctx.last_rotation == null or ctx.last_rotation.? != frame.rotation;
     ctx.last_rotation = frame.rotation;
+
+    if (ctx.status_json) {
+        const now_ts = Io.Clock.awake.now(ctx.io);
+        const elapsed_ns = ctx.last_stat_ts.durationTo(now_ts).nanoseconds;
+        if (ctx.frames_written == 1 or target.format_changed or rot_changed or elapsed_ns >= std.time.ns_per_s) {
+            const fps: f64 = if (elapsed_ns > 0 and ctx.frames_written > 1)
+                @as(f64, @floatFromInt(ctx.window_frames)) * 1e9 / @as(f64, @floatFromInt(elapsed_ns))
+            else
+                0.0;
+            emitStatusStreaming(
+                ctx.stdout,
+                frame.width,
+                frame.height,
+                target.width,
+                target.height,
+                frame.rotation.degrees(),
+                fps,
+            );
+            if (elapsed_ns >= std.time.ns_per_s) {
+                ctx.window_frames = 0;
+                ctx.last_stat_ts = now_ts;
+            }
+        }
+    }
 
     if (target.format_changed) {
         if (target.consumer_locked) {
@@ -276,7 +325,9 @@ fn runSession(
     io: Io,
     stream: net.Stream,
     v4l2_dev: *v4l2.Device,
+    preview_srv: ?*anyopaque,
     cfg: cli.Config,
+    stdout: *Io.Writer,
     stderr: *Io.Writer,
 ) SessionResult {
     var dec = decoder_mod.Decoder.init(gpa, cfg.verbose) catch |err| {
@@ -296,10 +347,15 @@ fn runSession(
     defer canvas_scaler.deinit();
 
     var frame_ctx: FrameOutputCtx = .{
+        .io = io,
         .v4l2_dev = v4l2_dev,
         .scaler = &canvas_scaler,
+        .preview_srv = preview_srv,
+        .stdout = stdout,
         .stderr = stderr,
+        .status_json = cfg.status_json,
         .verbose = cfg.verbose,
+        .last_stat_ts = Io.Clock.awake.now(io),
     };
 
     var packets_rx: u64 = 0;
@@ -407,6 +463,46 @@ fn sleepInterruptible(io: Io, total_ms: i64) void {
 
 fn logf(w: *Io.Writer, comptime fmt: []const u8, args: anytype) void {
     w.print(fmt, args) catch {};
+    w.flush() catch {};
+}
+
+fn writeJsonEscaped(w: *Io.Writer, text: []const u8) void {
+    for (text) |ch| {
+        switch (ch) {
+            '"' => w.writeAll("\\\"") catch {},
+            '\\' => w.writeAll("\\\\") catch {},
+            '\n' => w.writeAll(" ") catch {},
+            '\r' => {},
+            else => w.writeByte(ch) catch {},
+        }
+    }
+}
+
+fn emitStatusSimple(w: *Io.Writer, enabled: bool, state: []const u8, detail: ?[]const u8) void {
+    if (!enabled) return;
+    w.print("{{\"type\":\"status\",\"state\":\"{s}\"", .{state}) catch return;
+    if (detail) |d| {
+        w.writeAll(",\"detail\":\"") catch return;
+        writeJsonEscaped(w, d);
+        w.writeAll("\"") catch return;
+    }
+    w.writeAll("}\n") catch return;
+    w.flush() catch {};
+}
+
+fn emitStatusStreaming(
+    w: *Io.Writer,
+    src_w: u32,
+    src_h: u32,
+    canvas_w: u32,
+    canvas_h: u32,
+    rot_deg: u16,
+    fps: f64,
+) void {
+    w.print(
+        "{{\"type\":\"status\",\"state\":\"streaming\",\"src_width\":{d},\"src_height\":{d},\"canvas_width\":{d},\"canvas_height\":{d},\"rotation\":{d},\"fps\":{d:.1}}}\n",
+        .{ src_w, src_h, canvas_w, canvas_h, rot_deg, fps },
+    ) catch return;
     w.flush() catch {};
 }
 

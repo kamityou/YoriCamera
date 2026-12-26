@@ -1,0 +1,30 @@
+[package]
+name = "yoricamera-gui"
+version = "0.2.0"
+edition = "2024"
+description = "YoriCamera native cross-platform desktop GUI (Linux & Windows 11)"
+license = "MIT"
+
+[[bin]]
+name = "yoricamera-gui"
+path = "src/main.rs"
+
+[dependencies]
+iced = { version = "0.14", features = ["image", "tokio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", features = ["blocking"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+tray-icon = "0.21"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

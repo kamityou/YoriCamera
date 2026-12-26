@@ -5,6 +5,8 @@ pub const Config = struct {
     device: [:0]const u8 = "/dev/video10",
     port: u16 = protocol.default_port,
     serial: ?[]const u8 = null,
+    preview_socket: ?[:0]const u8 = null,
+    status_json: bool = false,
     verbose: bool = false,
     no_adb: bool = false,
     show_help: bool = false,
@@ -22,12 +24,14 @@ pub const usage_text =
     \\Usage: yoricamera [options]
     \\
     \\Options:
-    \\  --device <path>     Output V4L2 loopback device (default: /dev/video10)
-    \\  --port <num>        Local TCP port for ADB forward (default: 12345)
-    \\  --serial <id>       ADB device serial when multiple Android devices are connected
-    \\  --verbose, -v       Enable verbose debug logging (frames, rotation, reconnect details)
-    \\  --no-adb            Skip automatic `adb forward` (connect directly to 127.0.0.1:<port>)
-    \\  --help, -h          Show this help message
+    \\  --device <path>          Output V4L2 loopback device (default: /dev/video10)
+    \\  --port <num>             Local TCP port for ADB forward (default: 12345)
+    \\  --serial <id>            ADB device serial when multiple Android devices are connected
+    \\  --preview-socket <path>  Optional Unix socket path for live GUI preview frames
+    \\  --status-json            Emit machine-readable NDJSON status events on stdout
+    \\  --verbose, -v            Enable verbose debug logging (frames, rotation, reconnect details)
+    \\  --no-adb                 Skip automatic `adb forward` (connect directly to 127.0.0.1:<port>)
+    \\  --help, -h               Show this help message
     \\
 ;
 
@@ -47,6 +51,16 @@ pub fn parseIterator(it: anytype, skip_exe_name: bool) ParseError!Config {
             cfg.verbose = true;
         } else if (std.mem.eql(u8, arg, "--no-adb")) {
             cfg.no_adb = true;
+        } else if (std.mem.eql(u8, arg, "--status-json")) {
+            cfg.status_json = true;
+        } else if (std.mem.eql(u8, arg, "--preview-socket")) {
+            const val = it.next() orelse return error.MissingValue;
+            if (val.len == 0) return error.InvalidDevice;
+            cfg.preview_socket = val;
+        } else if (std.mem.startsWith(u8, arg, "--preview-socket=")) {
+            const val = arg["--preview-socket=".len..];
+            if (val.len == 0) return error.InvalidDevice;
+            cfg.preview_socket = val;
         } else if (std.mem.eql(u8, arg, "--device")) {
             const val = it.next() orelse return error.MissingValue;
             if (val.len == 0) return error.InvalidDevice;
@@ -121,12 +135,14 @@ test "CLI parses separate and inline flags" {
     try std.testing.expect(cfg1.no_adb);
 
     var it2: SliceIterator = .{
-        .items = &.{ "yoricamera", "--device=/dev/video9", "--port=5555", "--serial=ABC", "-v" },
+        .items = &.{ "yoricamera", "--device=/dev/video9", "--port=5555", "--serial=ABC", "--preview-socket=/tmp/yori.sock", "--status-json", "-v" },
     };
     const cfg2 = try parseIterator(&it2, true);
     try std.testing.expectEqualStrings("/dev/video9", cfg2.device);
     try std.testing.expectEqual(@as(u16, 5555), cfg2.port);
     try std.testing.expectEqualStrings("ABC", cfg2.serial.?);
+    try std.testing.expectEqualStrings("/tmp/yori.sock", cfg2.preview_socket.?);
+    try std.testing.expect(cfg2.status_json);
     try std.testing.expect(cfg2.verbose);
 }
 

@@ -15,6 +15,7 @@ Android スマートフォンを **USB デバッグ（ADB）経由** で Linux P
 - [`android/`](android/) — Android アプリ（Kotlin 2.x / Jetpack Compose / `minSdk = 24`）
 - [`pc/`](pc/) — Linux PC CLI（Zig `0.17.1` + 外部公式 `translate-c` + `libavcodec`/`libavutil`/`libswscale`）
 - [`win/`](win/) — Windows 11 仮想カメラ COM DLL + CLI（Zig `0.17.1` + Windows 11 `MFCreateVirtualCamera` + 標準 H.264 MFT・外部 DLL 不要）
+- [`desktop/`](desktop/) — PC ネイティブ GUI アプリ（Rust + `iced` 0.14 / Linux & Windows 11 共通・ライブプレビュー・トレイ常駐・USB 自動接続・リモート操作 `yoricamera_ctrl`）
 - [`docs/SPEC.md`](docs/SPEC.md) — 要件・MVP 範囲・UI レイアウト仕様
 - [`docs/protocol.md`](docs/protocol.md) — 通信プロトコル仕様（Single Source of Truth）
 - [`DESIGN.md`](DESIGN.md) — Android UI デザインシステム
@@ -141,6 +142,33 @@ yoricamera.exe [options]
   -v, --verbose           FPS・解像度・回転などの診断ログを表示
   -h, --help              ヘルプ表示
 ```
+
+---
+
+## PC ネイティブ GUI アプリ（`desktop/` — Linux & Windows 11 共通）
+
+Rust + `iced` 0.14（MIT ライセンス・完全ネイティブ・GPU 描画）製のデスクトップアプリです。既存の `pc/`・`win/` 配信バックエンドを自動管理し、以下の機能を 1 つのウィンドウから利用できます。
+
+- **ワンクリック配信 ON/OFF** と接続中 Android 端末の自動検出・選択
+- **リアルタイム映像プレビュー**（Linux は Unix ソケット、Windows 11 は名前付きパイプから重複デコードなしで表示）
+- **スマホカメラのリモート操作**（`yoricamera_ctrl` 経由でレンズ・720p/1080p・30/60fps・2M/4M/8M を PC 側から直接切替）
+- **システムトレイ常駐 & USB 自動配信**（ウィンドウを閉じてもバックグラウンド配信を継続）
+
+### ビルド（Linux）
+```bash
+cd desktop
+cargo test
+cargo build --release
+ln -sfn "$PWD/target/release/yoricamera-gui" ~/.local/bin/yoricamera-gui
+cp yoricamera.desktop ~/.local/share/applications/
+```
+
+### クロスビルド（Linux → Windows 11 `yoricamera-gui.exe`）
+`rustup target add x86_64-pc-windows-gnu` と Zig `0.17.1` だけで Linux から Windows 11 向け単体実行ファイルをビルドできます:
+```bash
+./desktop/scripts/build-windows.sh
+```
+生成された `desktop/target/x86_64-pc-windows-gnu/release/yoricamera-gui.exe` を `YoriCameraVcam.dll` / `yoricamera.exe` / `win/install.ps1` と同じフォルダに置いて `install.ps1` を実行すると、`C:\Program Files\YoriCamera\` への配置とスタートメニューへの **YoriCamera** ショートカット登録まで自動で行われます。
 
 ---
 
