@@ -394,30 +394,45 @@ extern "C" YoriWinRuntime* yori_win_runtime_start(
         ? MFVirtualCameraAccess_AllUsers
         : MFVirtualCameraAccess_CurrentUser;
 
-    HRESULT hr = fnCreate(
-        MFVirtualCameraType_SoftwareCameraSource,
-        MFVirtualCameraLifetime_Session,
-        access,
-        wName,
-        CLSID_YORICAMERA_VCAM_STR,
-        NULL,
-        0,
-        &rt->vcam);
-    if (FAILED(hr) || !rt->vcam) {
-        SetErr(err_buf, err_buf_len,
-               "MFCreateVirtualCamera failed (hr=0x%08lX). Make sure install.ps1 registered YoriCameraVcam.dll.",
-               (unsigned long)hr);
-        yori_win_runtime_stop(rt);
-        return NULL;
-    }
+    HRESULT hr = E_FAIL;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (rt->vcam) {
+            rt->vcam->Remove();
+            rt->vcam->Release();
+            rt->vcam = NULL;
+            Sleep(350);
+        }
 
-    hr = rt->vcam->Start(NULL);
-    if (FAILED(hr)) {
-        SetErr(err_buf, err_buf_len,
-               "IMFVirtualCamera::Start failed (hr=0x%08lX). Ensure YoriCameraVcam.dll is registered in C:\\Program Files\\YoriCamera\\.",
-               (unsigned long)hr);
-        yori_win_runtime_stop(rt);
-        return NULL;
+        hr = fnCreate(
+            MFVirtualCameraType_SoftwareCameraSource,
+            MFVirtualCameraLifetime_Session,
+            access,
+            wName,
+            CLSID_YORICAMERA_VCAM_STR,
+            NULL,
+            0,
+            &rt->vcam);
+        if (FAILED(hr) || !rt->vcam) {
+            SetErr(err_buf, err_buf_len,
+                   "MFCreateVirtualCamera failed (hr=0x%08lX). Make sure YoriCameraVcam.dll is registered.",
+                   (unsigned long)hr);
+            yori_win_runtime_stop(rt);
+            return NULL;
+        }
+
+        hr = rt->vcam->Start(NULL);
+        if (SUCCEEDED(hr)) {
+            break;
+        }
+        // MF_E_INVALIDREQUEST (0xC00D36B2) can occur if a previous crashed virtual camera session
+        // was left behind or FrameServer was just restarted; Remove() + retry cleanly recovers.
+        if (hr != MF_E_INVALIDREQUEST || attempt == 2) {
+            SetErr(err_buf, err_buf_len,
+                   "IMFVirtualCamera::Start failed (hr=0x%08lX). Ensure YoriCameraVcam.dll is registered and Windows Camera Frame Server is running.",
+                   (unsigned long)hr);
+            yori_win_runtime_stop(rt);
+            return NULL;
+        }
     }
 
     return rt;

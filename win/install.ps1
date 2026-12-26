@@ -44,6 +44,8 @@ $p = Start-Process -FilePath "regsvr32.exe" -ArgumentList "/s", "`"$DllDst`"" -W
 if ($p.ExitCode -ne 0) {
     throw "regsvr32 failed with exit code $($p.ExitCode)"
 }
+Start-Service -Name "FrameServerMonitor" -ErrorAction SilentlyContinue
+Start-Service -Name "FrameServer" -ErrorAction SilentlyContinue
 
 # Create Start Menu shortcut when GUI binary is installed
 if (Test-Path $GuiDst) {

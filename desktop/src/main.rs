@@ -384,7 +384,8 @@ impl YoriDesktopApp {
                         }
                         BackendEvent::Exited(code) => {
                             if self.backend_runner.is_some() {
-                                self.stop_streaming(false);
+                                let failed = code.is_some_and(|c| c != 0);
+                                self.stop_streaming(failed);
                                 if let Some(c) = code
                                     && c != 0
                                 {
@@ -710,7 +711,7 @@ impl YoriDesktopApp {
             BackendState::WaitingApp(_) => {
                 (theme::WARN_DOT, "スマホの YoriCamera アプリ待機中".to_string())
             }
-            BackendState::Error(msg) => (theme::STOP_TEXT, format!("エラー: {msg}")),
+            BackendState::Error(_) => (theme::STOP_TEXT, "配信エラー".to_string()),
             BackendState::Stopped => (theme::TEXT_MUTED, "停止中".to_string()),
         };
 
@@ -734,10 +735,27 @@ impl YoriDesktopApp {
         let top_bar = row![
             status_pill,
             space::horizontal(),
-            text(vcam_target_label).size(12).color(theme::TEXT_MUTED),
+            text(vcam_target_label)
+                .size(12)
+                .color(theme::TEXT_MUTED)
+                .wrapping(text::Wrapping::None),
         ]
+        .spacing(12)
         .align_y(Alignment::Center)
         .width(Length::Fill);
+
+        let error_banner: Option<Element<'_, Message>> =
+            if let BackendState::Error(ref msg) = self.backend_state {
+                Some(
+                    container(text(msg).size(12).color(theme::STOP_TEXT))
+                        .width(Length::Fill)
+                        .padding([10, 14])
+                        .style(theme::status_pill_container)
+                        .into(),
+                )
+            } else {
+                None
+            };
 
         let stage_body: Element<'_, Message> = if let Some(ref handle) = self.preview_handle {
             image(handle.clone())
@@ -800,15 +818,17 @@ impl YoriDesktopApp {
             "完全オフライン USB ADB 接続  ·  INTERNET 権限なし".to_string()
         };
 
-        let pane = column![
-            top_bar,
-            stage,
-            text(footer_info).size(11).color(theme::TEXT_MUTED),
-        ]
-        .spacing(12)
-        .padding(20)
-        .width(Length::Fill)
-        .height(Length::Fill);
+        let mut pane = column![top_bar]
+            .spacing(12)
+            .padding(20)
+            .width(Length::Fill)
+            .height(Length::Fill);
+        if let Some(banner) = error_banner {
+            pane = pane.push(banner);
+        }
+        pane = pane
+            .push(stage)
+            .push(text(footer_info).size(11).color(theme::TEXT_MUTED));
 
         pane.into()
     }
@@ -1021,10 +1041,18 @@ impl YoriDesktopApp {
             .on_press(Message::QuitApp),
         );
 
-        container(scrollable(content).height(Length::Fill))
-            .width(292)
+        let inner = container(content)
+            .padding(iced::Padding {
+                top: 20.0,
+                right: 24.0,
+                bottom: 20.0,
+                left: 20.0,
+            })
+            .width(Length::Fill);
+
+        container(scrollable(inner).height(Length::Fill))
+            .width(316)
             .height(Length::Fill)
-            .padding(20)
             .style(theme::sidebar_container)
             .into()
     }

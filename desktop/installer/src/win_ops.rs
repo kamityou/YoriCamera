@@ -77,17 +77,15 @@ pub fn stop_running_processes() {
 }
 
 /// Stops Windows Camera Frame Server (`FrameServer`) so it unloads any previously mapped
-/// `YoriCameraVcam.dll` InprocServer32 COM DLL. Windows restarts FrameServer automatically
-/// on demand the next time any application opens a camera.
+/// `YoriCameraVcam.dll` InprocServer32 COM DLL. Always pair with `start_frame_server()`
+/// after updating and registering `YoriCameraVcam.dll`.
 pub fn stop_frame_server() {
-    for svc in ["FrameServer", "FrameServerMonitor"] {
-        let _ = Command::new("sc.exe")
-            .args(["stop", svc])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-    }
-    // Give svchost a moment to unload YoriCameraVcam.dll
-    for _ in 0..8 {
+    let _ = Command::new("sc.exe")
+        .args(["stop", "FrameServer"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    // Wait up to ~3 seconds for svchost to unload YoriCameraVcam.dll cleanly
+    for _ in 0..15 {
         let out = Command::new("sc.exe")
             .args(["query", "FrameServer"])
             .creation_flags(CREATE_NO_WINDOW)
@@ -100,6 +98,49 @@ pub fn stop_frame_server() {
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
+}
+
+/// Ensures Windows Camera Frame Server services (`FrameServerMonitor` and `FrameServer`)
+/// are running after installing/registering `YoriCameraVcam.dll`, preventing `MF_E_INVALIDREQUEST`
+/// (`0xC00D36B2`) when `IMFVirtualCamera::Start()` runs immediately after installation.
+pub fn start_frame_server() {
+    for svc in ["FrameServerMonitor", "FrameServer"] {
+        let _ = Command::new("sc.exe")
+            .args(["start", svc])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+    for _ in 0..15 {
+        let out = Command::new("sc.exe")
+            .args(["query", "FrameServer"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        if let Ok(o) = out {
+            let text = String::from_utf8_lossy(&o.stdout);
+            if text.contains("RUNNING") {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// Grants Read & Execute permissions on `YoriCameraVcam.dll` to LOCAL SERVICE (`S-1-5-19`),
+/// ALL APPLICATION PACKAGES (`S-1-15-2-1`), and Users (`S-1-5-32-545`) so Session-0
+/// `FrameServer` / `FrameServerMonitor` can always load the COM DLL.
+pub fn ensure_dll_permissions(dll_path: &Path) {
+    let _ = Command::new("icacls.exe")
+        .arg(dll_path)
+        .args([
+            "/grant",
+            "*S-1-5-19:RX",
+            "/grant",
+            "*S-1-15-2-1:RX",
+            "/grant",
+            "*S-1-5-32-545:RX",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
 }
 
 /// Best-effort cleanup of `.old.<pid>.<n>` backup files left over from prior locked-DLL upgrades.
@@ -191,7 +232,13 @@ pub fn delete_file_or_schedule_reboot(path: &Path) {
 }
 
 pub fn register_vcam_dll(dll_path: &Path) -> Result<(), String> {
-    let out = Command::new("regsvr32.exe")
+    ensure_dll_permissions(dll_path);
+    let regsvr = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("System32")
+        .join("regsvr32.exe");
+    let out = Command::new(&regsvr)
         .arg("/s")
         .arg(dll_path)
         .creation_flags(CREATE_NO_WINDOW)

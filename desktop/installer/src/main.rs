@@ -155,6 +155,7 @@ mod win_main {
             win_ops::delete_file_or_schedule_reboot(&install_dir.join(fname));
         }
         win_ops::cleanup_stale_old_files(&install_dir);
+        win_ops::start_frame_server();
         let _ = fs::remove_dir_all(install_dir.join("platform-tools"));
         win_ops::schedule_cleanup_dir(&install_dir);
 
@@ -215,6 +216,7 @@ mod win_main {
 
         on_progress(45, "Windows 11 仮想カメラ (YoriCamera) を登録中...");
         win_ops::register_vcam_dll(&dll_path)?;
+        win_ops::start_frame_server();
 
         let mut adb_note = None;
         if opts.auto_setup_adb {
