@@ -21,6 +21,7 @@ if (Test-Path $DllDst) {
     if ($p.ExitCode -ne 0) {
         Write-Warning "regsvr32 /u exited with code $($p.ExitCode)"
     }
+    Stop-Service -Name "FrameServer" -Force -ErrorAction SilentlyContinue
 }
 
 # Remove InstallDir from machine PATH

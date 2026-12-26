@@ -51,12 +51,30 @@ pub fn extract_zip_to_dir(
     dest_dir: &Path,
     strip_prefix: Option<&str>,
 ) -> Result<Vec<PathBuf>, String> {
+    extract_zip_to_dir_with_writer(zip_bytes, dest_dir, strip_prefix, |out_path, data| {
+        fs::write(out_path, data)
+            .map_err(|e| format!("ファイル書き込み失敗 ({}): {e}", out_path.display()))
+    })
+}
+
+/// Extracts all entries from a ZIP buffer into `dest_dir` using a custom file writer callback
+/// (allowing Windows installers to safely replace locked DLLs via FrameServer stop + rename-aside).
+pub fn extract_zip_to_dir_with_writer<F>(
+    zip_bytes: &[u8],
+    dest_dir: &Path,
+    strip_prefix: Option<&str>,
+    mut write_file: F,
+) -> Result<Vec<PathBuf>, String>
+where
+    F: FnMut(&Path, &[u8]) -> Result<(), String>,
+{
     let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes))
         .map_err(|e| format!("ZIP アーカイブの解析に失敗しました: {e}"))?;
     fs::create_dir_all(dest_dir)
         .map_err(|e| format!("展開先フォルダを作成できませんでした: {e}"))?;
 
     let mut extracted = Vec::new();
+    let mut buf = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
@@ -81,10 +99,10 @@ pub fn extract_zip_to_dir(
                 fs::create_dir_all(p)
                     .map_err(|e| format!("親フォルダ作成に失敗しました: {e}"))?;
             }
-            let mut out_file = fs::File::create(&out_path)
-                .map_err(|e| format!("ファイル書き込み失敗 ({}): {e}", out_path.display()))?;
-            io::copy(&mut entry, &mut out_file)
+            buf.clear();
+            io::copy(&mut entry, &mut buf)
                 .map_err(|e| format!("ファイル展開失敗 ({}): {e}", out_path.display()))?;
+            write_file(&out_path, &buf)?;
             extracted.push(out_path);
         }
     }

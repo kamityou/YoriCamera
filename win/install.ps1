@@ -14,9 +14,10 @@ $GuiSrc = Join-Path $ScriptDir "yoricamera-gui.exe"
 if (-not (Test-Path $DllSrc)) { throw "Missing $DllSrc" }
 if (-not (Test-Path $ExeSrc)) { throw "Missing $ExeSrc" }
 
-Write-Host "[YoriCamera] Stopping running YoriCamera instances (if any)..."
+Write-Host "[YoriCamera] Stopping running YoriCamera instances and Windows FrameServer (if any)..."
 Get-Process -Name "yoricamera-gui" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Get-Process -Name "yoricamera" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Stop-Service -Name "FrameServer" -Force -ErrorAction SilentlyContinue
 
 Write-Host "[YoriCamera] Installing to $InstallDir..."
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null

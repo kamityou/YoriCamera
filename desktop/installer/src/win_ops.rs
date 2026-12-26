@@ -9,8 +9,12 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{BOOL, E_FAIL, S_OK};
+use windows_sys::Win32::Storage::FileSystem::{
+    MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT, MOVEFILE_REPLACE_EXISTING,
+};
 use windows_sys::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
@@ -70,6 +74,120 @@ pub fn stop_running_processes() {
             .output();
     }
     std::thread::sleep(std::time::Duration::from_millis(350));
+}
+
+/// Stops Windows Camera Frame Server (`FrameServer`) so it unloads any previously mapped
+/// `YoriCameraVcam.dll` InprocServer32 COM DLL. Windows restarts FrameServer automatically
+/// on demand the next time any application opens a camera.
+pub fn stop_frame_server() {
+    for svc in ["FrameServer", "FrameServerMonitor"] {
+        let _ = Command::new("sc.exe")
+            .args(["stop", svc])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+    // Give svchost a moment to unload YoriCameraVcam.dll
+    for _ in 0..8 {
+        let out = Command::new("sc.exe")
+            .args(["query", "FrameServer"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        if let Ok(o) = out {
+            let text = String::from_utf8_lossy(&o.stdout);
+            if text.contains("STOPPED") {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// Best-effort cleanup of `.old.<pid>.<n>` backup files left over from prior locked-DLL upgrades.
+pub fn cleanup_stale_old_files(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().contains(".old.") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+static OLD_COUNTER: AtomicU32 = AtomicU32::new(1);
+
+fn make_old_backup_path(path: &Path) -> PathBuf {
+    let pid = std::process::id();
+    let seq = OLD_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut os = path.as_os_str().to_os_string();
+    os.push(format!(".old.{pid}.{seq}"));
+    PathBuf::from(os)
+}
+
+/// Writes `data` to `out_path`, safely handling `ERROR_SHARING_VIOLATION` (os error 32) when
+/// Windows `FrameServer` or another process still holds a DLL/EXE mapped in memory:
+/// 1. Attempts direct write.
+/// 2. Stops `FrameServer` and retries direct write.
+/// 3. Falls back to NTFS atomic rename-aside (`MoveFileExW` to `.old.<pid>.<n>` +
+///    `MOVEFILE_DELAY_UNTIL_REBOOT`), which succeeds even on actively loaded DLLs, then writes fresh file.
+pub fn write_file_replacing_locked(out_path: &Path, data: &[u8]) -> Result<bool, String> {
+    if fs::write(out_path, data).is_ok() {
+        return Ok(false);
+    }
+
+    // Retry after stopping FrameServer & YoriCamera processes
+    stop_running_processes();
+    stop_frame_server();
+    for _ in 0..3 {
+        if fs::write(out_path, data).is_ok() {
+            return Ok(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+
+    // Rename-aside fallback (NTFS allows renaming mapped DLLs/EXEs in-place)
+    if out_path.exists() {
+        let backup = make_old_backup_path(out_path);
+        let w_src = path_to_wide(out_path);
+        let w_dst = path_to_wide(&backup);
+        let moved = unsafe { MoveFileExW(w_src.as_ptr(), w_dst.as_ptr(), MOVEFILE_REPLACE_EXISTING) };
+        if moved != 0 {
+            unsafe {
+                MoveFileExW(w_dst.as_ptr(), ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+            }
+            fs::write(out_path, data).map_err(|e| {
+                format!(
+                    "ロック回避後のファイル書き込みに失敗しました ({}): {e}",
+                    out_path.display()
+                )
+            })?;
+            return Ok(true);
+        }
+    }
+
+    fs::write(out_path, data)
+        .map(|()| false)
+        .map_err(|e| format!("ファイル書き込み失敗 ({}): {e}", out_path.display()))
+}
+
+pub fn delete_file_or_schedule_reboot(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    if fs::remove_file(path).is_ok() {
+        return;
+    }
+    let backup = make_old_backup_path(path);
+    let w_src = path_to_wide(path);
+    let w_dst = path_to_wide(&backup);
+    unsafe {
+        if MoveFileExW(w_src.as_ptr(), w_dst.as_ptr(), MOVEFILE_REPLACE_EXISTING) != 0 {
+            MoveFileExW(w_dst.as_ptr(), ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+        } else {
+            MoveFileExW(w_src.as_ptr(), ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+        }
+    }
 }
 
 pub fn register_vcam_dll(dll_path: &Path) -> Result<(), String> {

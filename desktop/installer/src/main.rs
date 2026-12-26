@@ -145,14 +145,16 @@ mod win_main {
         let install_dir = win_ops::default_install_dir();
         win_ops::stop_running_processes();
         win_ops::unregister_vcam_dll(&install_dir.join("YoriCameraVcam.dll"));
+        win_ops::stop_frame_server();
 
         let _ = fs::remove_dir_all(win_ops::start_menu_dir());
         let _ = fs::remove_file(win_ops::public_desktop_lnk());
         win_ops::remove_uninstall_registry();
 
         for fname in ["yoricamera-gui.exe", "yoricamera.exe", "YoriCameraVcam.dll"] {
-            let _ = fs::remove_file(install_dir.join(fname));
+            win_ops::delete_file_or_schedule_reboot(&install_dir.join(fname));
         }
+        win_ops::cleanup_stale_old_files(&install_dir);
         let _ = fs::remove_dir_all(install_dir.join("platform-tools"));
         win_ops::schedule_cleanup_dir(&install_dir);
 
@@ -169,8 +171,12 @@ mod win_main {
     where
         F: FnMut(u32, &str),
     {
-        on_progress(5, "実行中の YoriCamera を停止中...");
+        on_progress(5, "実行中の YoriCamera と仮想カメラサービスを停止中...");
         win_ops::stop_running_processes();
+        if opts.install_dir.join("YoriCameraVcam.dll").exists() {
+            win_ops::stop_frame_server();
+        }
+        win_ops::cleanup_stale_old_files(&opts.install_dir);
 
         on_progress(15, "インストーラーからファイルを展開中...");
         let self_path = std::env::current_exe()
@@ -183,16 +189,23 @@ mod win_main {
 
         fs::create_dir_all(&opts.install_dir)
             .map_err(|e| format!("インストール先フォルダを作成できません: {e}"))?;
-        payload::extract_zip_to_dir(
+        let mut renamed_locked_dll = false;
+        payload::extract_zip_to_dir_with_writer(
             &self_bytes[span.offset..span.offset + span.len],
             &opts.install_dir,
             None,
+            |out_path, data| {
+                let used_rename = win_ops::write_file_replacing_locked(out_path, data)?;
+                if used_rename {
+                    renamed_locked_dll = true;
+                }
+                Ok(())
+            },
         )?;
 
         // Copy stub-only (without trailing ZIP payload) as the lightweight uninstaller
         let uninstaller_exe = opts.install_dir.join("YoriCamera-Uninstall.exe");
-        fs::write(&uninstaller_exe, &self_bytes[..span.offset])
-            .map_err(|e| format!("アンインストーラーの保存に失敗しました: {e}"))?;
+        win_ops::write_file_replacing_locked(&uninstaller_exe, &self_bytes[..span.offset])?;
 
         let gui_exe = opts.install_dir.join("yoricamera-gui.exe");
         let dll_path = opts.install_dir.join("YoriCameraVcam.dll");
