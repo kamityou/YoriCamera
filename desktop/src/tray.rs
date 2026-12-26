@@ -7,40 +7,91 @@ pub enum TrayAction {
     Quit,
 }
 
-/// Generates a crisp square camera lens icon (Carbon Dark circle + Electric Blue lens ring).
+/// Generates a crisp anti-aliased YoriCamera lens icon matching `assets/yoricamera.ico`
+/// (Carbon Dark rounded tile + white outer ring + silver aperture ring + Electric Blue core & live pip).
 pub fn generate_icon_rgba(size: u32) -> Vec<u8> {
     let mut data = vec![0u8; (size * size * 4) as usize];
-    let c = (size as f32 - 1.0) / 2.0;
-    let r_outer = size as f32 * 0.46;
-    let r_ring_outer = size as f32 * 0.28;
-    let r_ring_inner = size as f32 * 0.16;
+    let s = size as f32;
+    let inv_s = 1.0 / s;
+    let aa = 0.85 * inv_s;
+    let small_boost = if size <= 24 {
+        1.25
+    } else if size <= 48 {
+        1.12
+    } else {
+        1.0
+    };
+
+    let blend = |dst: [f32; 4], rgb: [f32; 3], a: f32| -> [f32; 4] {
+        let sa = a.clamp(0.0, 1.0);
+        if sa <= 0.0 {
+            return dst;
+        }
+        let out_a = sa + dst[3] * (1.0 - sa);
+        if out_a <= 1e-6 {
+            return [0.0; 4];
+        }
+        [
+            (rgb[0] * sa + dst[0] * dst[3] * (1.0 - sa)) / out_a,
+            (rgb[1] * sa + dst[1] * dst[3] * (1.0 - sa)) / out_a,
+            (rgb[2] * sa + dst[2] * dst[3] * (1.0 - sa)) / out_a,
+            out_a,
+        ]
+    };
 
     for y in 0..size {
         for x in 0..size {
-            let dx = x as f32 - c;
-            let dy = y as f32 - c;
-            let d = (dx * dx + dy * dy).sqrt();
-            let idx = ((y * size + x) * 4) as usize;
+            let nx = (x as f32 + 0.5) * inv_s - 0.5;
+            let ny = (y as f32 + 0.5) * inv_s - 0.5;
+            let mut col = [0.0f32; 4];
 
-            if d <= r_ring_inner {
-                // Inner lens glass (Obsidian)
-                data[idx] = 15;
-                data[idx + 1] = 17;
-                data[idx + 2] = 21;
-                data[idx + 3] = 255;
-            } else if d <= r_ring_outer {
-                // Electric Blue (#3E6AE1)
-                data[idx] = 62;
-                data[idx + 1] = 106;
-                data[idx + 2] = 225;
-                data[idx + 3] = 255;
-            } else if d <= r_outer {
-                // Carbon Dark (#171A20)
-                data[idx] = 23;
-                data[idx + 1] = 26;
-                data[idx + 2] = 32;
-                data[idx + 3] = 255;
+            // Rounded square Carbon Dark tile
+            let qx = nx.abs() - (0.46 - 0.115);
+            let qy = ny.abs() - (0.46 - 0.115);
+            let d_box = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - 0.115;
+            let a_box = (0.5 - d_box / aa).clamp(0.0, 1.0);
+            if a_box > 0.0 {
+                col = blend(col, [23.0 / 255.0, 26.0 / 255.0, 32.0 / 255.0], a_box);
+                let rim_w = (1.15 * inv_s).max(0.015);
+                let d_rim = (d_box + rim_w * 0.5).abs() - rim_w * 0.5;
+                let a_rim = (0.5 - d_rim / aa).clamp(0.0, 1.0) * 0.85 * a_box;
+                col = blend(col, [52.0 / 255.0, 58.0 / 255.0, 70.0 / 255.0], a_rim);
             }
+
+            let dist = nx.hypot(ny);
+            // Outer white lens ring
+            let d_outer = (dist - 0.295).abs() - 0.025 * small_boost;
+            col = blend(col, [1.0, 1.0, 1.0], (0.5 - d_outer / aa).clamp(0.0, 1.0));
+
+            // Inner silver aperture ring
+            let d_inner = (dist - 0.172).abs() - 0.0155 * small_boost;
+            col = blend(
+                col,
+                [208.0 / 255.0, 209.0 / 255.0, 210.0 / 255.0],
+                (0.5 - d_inner / aa).clamp(0.0, 1.0),
+            );
+
+            // Electric Blue optical core
+            let d_core = dist - 0.078 * if size <= 24 { 1.12 } else { 1.0 };
+            col = blend(
+                col,
+                [62.0 / 255.0, 106.0 / 255.0, 225.0 / 255.0],
+                (0.5 - d_core / aa).clamp(0.0, 1.0),
+            );
+
+            // Top-right live indicator pip
+            let d_pip = (nx - 0.255).hypot(ny + 0.255) - 0.044 * if size <= 24 { 1.2 } else { 1.0 };
+            col = blend(
+                col,
+                [62.0 / 255.0, 106.0 / 255.0, 225.0 / 255.0],
+                (0.5 - d_pip / aa).clamp(0.0, 1.0),
+            );
+
+            let idx = ((y * size + x) * 4) as usize;
+            data[idx] = (col[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 1] = (col[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 2] = (col[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 3] = (col[3].clamp(0.0, 1.0) * 255.0).round() as u8;
         }
     }
     data

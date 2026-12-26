@@ -2,6 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub video_port: u16,
@@ -13,6 +17,8 @@ pub struct AppConfig {
     pub auto_start_on_usb: bool,
     pub minimize_to_tray: bool,
     pub preferred_serial: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for AppConfig {
@@ -27,6 +33,7 @@ impl Default for AppConfig {
             auto_start_on_usb: true,
             minimize_to_tray: true,
             preferred_serial: None,
+            auto_check_updates: true,
         }
     }
 }
@@ -87,6 +94,7 @@ mod tests {
             canvas_width: 1280,
             canvas_height: 720,
             auto_start_on_usb: false,
+            auto_check_updates: false,
             ..AppConfig::default()
         };
         let json = serde_json::to_string(&cfg).unwrap();
@@ -94,5 +102,23 @@ mod tests {
         assert_eq!(parsed.video_port, 22345);
         assert_eq!(parsed.canvas_width, 1280);
         assert!(!parsed.auto_start_on_usb);
+        assert!(!parsed.auto_check_updates);
+    }
+
+    #[test]
+    fn legacy_config_without_auto_check_defaults_true() {
+        let legacy = r#"{
+            "video_port": 12345,
+            "ctrl_port": 12346,
+            "linux_device": "/dev/video10",
+            "windows_camera_name": "YoriCamera",
+            "canvas_width": 1920,
+            "canvas_height": 1080,
+            "auto_start_on_usb": true,
+            "minimize_to_tray": true,
+            "preferred_serial": null
+        }"#;
+        let parsed: AppConfig = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.auto_check_updates);
     }
 }

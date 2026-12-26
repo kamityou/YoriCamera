@@ -26,6 +26,20 @@ enum class BitratePreset(val bps: Int, val label: String, val shortLabel: String
     MBPS_8(8_000_000, "8 Mbps", "8M"),
 }
 
+enum class FpsStreamMode {
+    REGULAR,
+    HIGH_SPEED,
+}
+
+data class FpsCapability(
+    val fps: Int,
+    val minFps: Int,
+    val maxFps: Int,
+    val mode: FpsStreamMode,
+) {
+    fun toRange(): Range<Int> = Range(minFps, maxFps)
+}
+
 data class LensOption(
     val type: LensType,
     val cameraId: String,
@@ -35,9 +49,15 @@ data class LensOption(
     val supportedFpsByResolution: Map<ResolutionOption, List<Int>>,
     val fpsRanges: List<Range<Int>>,
     val wideZoomRatio: Float? = null,
+    val fpsCapabilitiesByResolution: Map<ResolutionOption, List<FpsCapability>> = emptyMap(),
+    val requiresSessionReconfigForFps: Boolean = false,
 ) {
     fun supportedFpsFor(resolution: ResolutionOption): List<Int> {
         return supportedFpsByResolution[resolution] ?: listOf(30)
+    }
+
+    fun capabilityFor(resolution: ResolutionOption, fps: Int): FpsCapability? {
+        return fpsCapabilitiesByResolution[resolution]?.firstOrNull { it.fps == fps }
     }
 }
 

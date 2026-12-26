@@ -495,34 +495,85 @@ static bool FileExistsW(const wchar_t* path) {
     return (attr != INVALID_FILE_ATTRIBUTES) && ((attr & FILE_ATTRIBUTE_DIRECTORY) == 0);
 }
 
+static bool TryPathW(const wchar_t* candidate, wchar_t* outPath, size_t outCap) {
+    if (!candidate || !candidate[0]) return false;
+    if (FileExistsW(candidate)) {
+        wcsncpy(outPath, candidate, outCap - 1);
+        outPath[outCap - 1] = L'\0';
+        return true;
+    }
+    return false;
+}
+
 static bool ResolveAdbExe(const char* override_utf8, wchar_t* outPath, size_t outCap) {
     if (override_utf8 && override_utf8[0]) {
         Utf8ToWide(override_utf8, outPath, (int)outCap);
         return true;
     }
+
+    // 1. Co-located with yoricamera.exe (e.g. C:\Program Files\YoriCamera\platform-tools\adb.exe)
+    wchar_t exePath[MAX_PATH] = {};
+    DWORD exeLen = GetModuleFileNameW(NULL, exePath, MAX_PATH);
+    if (exeLen > 0 && exeLen < MAX_PATH) {
+        wchar_t* slash = wcsrchr(exePath, L'\\');
+        if (slash) {
+            *slash = L'\0';
+            wchar_t probe[MAX_PATH] = {};
+            _snwprintf(probe, MAX_PATH, L"%ls\\adb.exe", exePath);
+            if (TryPathW(probe, outPath, outCap)) return true;
+            _snwprintf(probe, MAX_PATH, L"%ls\\platform-tools\\adb.exe", exePath);
+            if (TryPathW(probe, outPath, outCap)) return true;
+        }
+    }
+
+    // 2. Non-admin per-user auto-installed Platform-Tools (%LOCALAPPDATA%\YoriCamera\platform-tools\adb.exe)
+    wchar_t localAppData[MAX_PATH] = {};
+    bool hasLocal = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) > 0;
+    if (hasLocal) {
+        wchar_t userAdb[MAX_PATH] = {};
+        _snwprintf(userAdb, MAX_PATH, L"%ls\\YoriCamera\\platform-tools\\adb.exe", localAppData);
+        if (TryPathW(userAdb, outPath, outCap)) return true;
+    }
+
+    // 3. System PATH
     if (SearchPathW(NULL, L"adb.exe", NULL, (DWORD)outCap, outPath, NULL) > 0) {
         return true;
     }
+
+    // 4. Common manual / SDK install locations
     const wchar_t* candidates[] = {
+        L"C:\\Program Files\\YoriCamera\\platform-tools\\adb.exe",
         L"C:\\ADB\\adb.exe",
         L"C:\\platform-tools\\adb.exe",
         L"C:\\Android\\platform-tools\\adb.exe",
     };
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
-        if (FileExistsW(candidates[i])) {
-            wcsncpy(outPath, candidates[i], outCap - 1);
-            outPath[outCap - 1] = L'\0';
-            return true;
-        }
+        if (TryPathW(candidates[i], outPath, outCap)) return true;
     }
-    wchar_t localAppData[MAX_PATH] = {};
-    if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) > 0) {
+
+    if (hasLocal) {
         wchar_t sdkAdb[MAX_PATH] = {};
         _snwprintf(sdkAdb, MAX_PATH, L"%ls\\Android\\Sdk\\platform-tools\\adb.exe", localAppData);
-        if (FileExistsW(sdkAdb)) {
-            wcsncpy(outPath, sdkAdb, outCap - 1);
-            outPath[outCap - 1] = L'\0';
-            return true;
+        if (TryPathW(sdkAdb, outPath, outCap)) return true;
+
+        // 5. WinGet Google.PlatformTools package
+        wchar_t wingetPattern[MAX_PATH] = {};
+        _snwprintf(wingetPattern, MAX_PATH, L"%ls\\Microsoft\\WinGet\\Packages\\Google.PlatformTools*", localAppData);
+        WIN32_FIND_DATAW fd = {};
+        HANDLE hFind = FindFirstFileW(wingetPattern, &fd);
+        if (hFind != INVALID_HANDLE_VALUE) {
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                    wchar_t wgAdb[MAX_PATH] = {};
+                    _snwprintf(wgAdb, MAX_PATH, L"%ls\\Microsoft\\WinGet\\Packages\\%ls\\platform-tools\\adb.exe",
+                               localAppData, fd.cFileName);
+                    if (TryPathW(wgAdb, outPath, outCap)) {
+                        FindClose(hFind);
+                        return true;
+                    }
+                }
+            } while (FindNextFileW(hFind, &fd));
+            FindClose(hFind);
         }
     }
     return false;

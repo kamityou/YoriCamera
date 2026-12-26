@@ -111,14 +111,14 @@ zig build -Doptimize=ReleaseFast
 - `YoriCameraVcam.dll`（Windows 11 FrameServer 用仮想カメラ COM DLL）
 - `yoricamera.exe`（Windows 11 CLI）
 
-### 2. インストール（初回のみ管理者 PowerShell）
-`YoriCameraVcam.dll`、`yoricamera.exe`、`win/install.ps1`、`win/uninstall.ps1` を同じフォルダに置き、管理者 PowerShell で実行します:
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
-これにより `C:\Program Files\YoriCamera\` へコピーされ、`regsvr32 /s` による COM 登録とシステム `PATH` への追加が完了します。アンインストール時は `uninstall.ps1` を管理者 PowerShell で実行してください。
+### 2. インストール（推奨: ネイティブ `.exe` インストーラー）
+GitHub Releases から **`YoriCamera-Setup-vX.Y.Z-x86_64.exe`** をダウンロードし、ダブルクリックして実行してください。
+- UAC 承認後、`C:\Program Files\YoriCamera\` への配置・仮想カメラ COM 登録・ADB 未導入時の自動セットアップ（Google 公式 Platform-Tools）・スタートメニュー／デスクトップショートカット作成・Windows 11「設定 → アプリ」へのアンインストーラー登録まで 1 クリックで完了します。
+- ※初回実行時に Windows SmartScreen（「Windows によって PC が保護されました」）が表示される場合は、**「詳細情報」→「実行」** を選択してください。
 
-> **ADB について**: `adb.exe` は `PATH`、`C:\ADB\adb.exe`、`%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe` から自動検出されます（明示指定する場合は `--adb <path>`）。
+開発者向けに PowerShell（`win/install.ps1` / `win/uninstall.ps1`）からの手動インストールも引き続き利用できます。
+
+> **ADB について**: インストーラーおよび GUI 内の **「ADB を自動セットアップ」** ボタンから Google 公式 Platform-Tools を自動取得できます。既存の `adb.exe` も同フォルダ・`platform-tools\`・`%LOCALAPPDATA%\YoriCamera\platform-tools\`・`PATH`・Android SDK・WinGet から自動検出されます。
 
 ### 3. 配信開始（通常権限の PowerShell / コマンドプロンプトで OK）
 1. Android を USB デバッグ有効で PC に接続し、**YoriCamera** アプリを起動します。
@@ -163,12 +163,12 @@ ln -sfn "$PWD/target/release/yoricamera-gui" ~/.local/bin/yoricamera-gui
 cp yoricamera.desktop ~/.local/share/applications/
 ```
 
-### クロスビルド（Linux → Windows 11 `yoricamera-gui.exe`）
-`rustup target add x86_64-pc-windows-gnu` と Zig `0.17.1` だけで Linux から Windows 11 向け単体実行ファイルをビルドできます:
+### クロスビルド（Linux → Windows 11 単一 `.exe` インストーラー）
+`rustup target add x86_64-pc-windows-gnu` と Zig `0.17.1`（および `llvm-rc` / `llvm-cvtres`）だけで、Linux から Windows 11 向け GUI と単一ファイルインストーラーをビルドできます:
 ```bash
-./desktop/scripts/build-windows.sh
+./desktop/scripts/build-windows-installer.sh
 ```
-生成された `desktop/target/x86_64-pc-windows-gnu/release/yoricamera-gui.exe` を `YoriCameraVcam.dll` / `yoricamera.exe` / `win/install.ps1` と同じフォルダに置いて `install.ps1` を実行すると、`C:\Program Files\YoriCamera\` への配置とスタートメニューへの **YoriCamera** ショートカット登録まで自動で行われます。
+`dist/YoriCamera-Setup-vX.Y.Z-x86_64.exe` が生成されます。GUI 単体のみクロスビルドする場合は `./desktop/scripts/build-windows.sh` を実行してください。
 
 ---
 

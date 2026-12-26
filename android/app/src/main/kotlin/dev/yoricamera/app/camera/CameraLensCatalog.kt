@@ -4,8 +4,12 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.StreamConfigurationMap
+import android.media.CamcorderProfile
 import android.media.MediaCodec
+import android.media.MediaRecorder
 import android.os.Build
 import android.util.Log
 import android.util.Range
@@ -14,11 +18,14 @@ import kotlin.math.abs
 
 /**
  * Discovers Front, Back (standard), and optional Wide (physical or logical ultra-wide) lenses
- * along with each lens's real supported resolutions and 30/60 FPS capabilities.
+ * along with each lens's real supported resolutions and 30/60 FPS capabilities (both Regular
+ * and Constrained High-Speed Video paths for Xiaomi / MediaTek / Qualcomm HALs).
  */
 object CameraLensCatalog {
     private const val TAG = "YoriLensCatalog"
-    private const val FPS_60_MAX_FRAME_DURATION_NS = 17_500_000L // ~57.1+ fps tolerance
+    internal const val FPS_60_MAX_FRAME_DURATION_NS = 18_000_000L // ~55.5+ fps tolerance
+
+    internal data class FpsPair(val lower: Int, val upper: Int)
 
     private data class Candidate(
         val cameraId: String,
@@ -28,6 +35,8 @@ object CameraLensCatalog {
         val map: StreamConfigurationMap,
         val fpsRanges: List<Range<Int>>,
         val zoomRatioRange: Range<Float>?,
+        val supportsConstrainedHighSpeed: Boolean,
+        val requiresSessionReconfigForFps: Boolean,
     )
 
     fun discover(cameraManager: CameraManager): List<LensOption> {
@@ -67,6 +76,34 @@ object CameraLensCatalog {
                     null
                 }
 
+                val capabilities = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                val supportsHighSpeed = capabilities?.contains(
+                    CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO,
+                ) == true
+
+                val requiresSessionReconfig = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    chars.availableSessionKeys?.any {
+                        it.name == CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE.name
+                    } == true
+                } else {
+                    false
+                }
+
+                val hsSizesDesc = if (supportsHighSpeed) {
+                    try {
+                        map.highSpeedVideoSizes?.joinToString { "${it.width}x${it.height}" } ?: "none"
+                    } catch (_: Exception) {
+                        "err"
+                    }
+                } else {
+                    "unsupported"
+                }
+
+                Log.i(
+                    TAG,
+                    "Camera id=$id facing=$facing aeRanges=$fpsRanges hsSizes=[$hsSizesDesc] sessionKeyFps=$requiresSessionReconfig",
+                )
+
                 candidates.add(
                     Candidate(
                         cameraId = id,
@@ -76,6 +113,8 @@ object CameraLensCatalog {
                         map = map,
                         fpsRanges = fpsRanges,
                         zoomRatioRange = zoomRange,
+                        supportsConstrainedHighSpeed = supportsHighSpeed,
+                        requiresSessionReconfigForFps = requiresSessionReconfig,
                     ),
                 )
             } catch (e: Exception) {
@@ -117,8 +156,13 @@ object CameraLensCatalog {
 
         Log.i(
             TAG,
-            "Discovered lenses: " + result.joinToString {
-                "${it.type}(id=${it.cameraId}, sensor=${it.sensorOrientation}, wideZoom=${it.wideZoomRatio}, res=${it.supportedResolutions.map { r -> r.label }})"
+            "Discovered lenses: " + result.joinToString { lens ->
+                val capSummary = lens.supportedResolutions.joinToString { r ->
+                    val caps = lens.fpsCapabilitiesByResolution[r].orEmpty()
+                        .joinToString("/") { c -> "${c.fps}(${c.mode.name.first()}:${c.minFps}-${c.maxFps})" }
+                    "${r.label}=[$caps]"
+                }
+                "${lens.type}(id=${lens.cameraId}, sensor=${lens.sensorOrientation}, wideZoom=${lens.wideZoomRatio}, $capSummary)"
             },
         )
         return result
@@ -157,9 +201,24 @@ object CameraLensCatalog {
             )
         }
 
-        val fpsByRes = resolutions.associateWith { res ->
-            supportedFpsForSize(candidate.map, candidate.fpsRanges, Size(res.width, res.height))
+        val regularPairs = candidate.fpsRanges.map { FpsPair(it.lower, it.upper) }
+        val capsByRes = resolutions.associateWith { res ->
+            val size = Size(res.width, res.height)
+            val minDurationNs = queryMinFrameDurationNs(candidate.map, size)
+            val highSpeedPairs = queryHighSpeedRangesForSize(candidate, size)
+            val camcorderHighSpeed60 = hasCamcorderHighSpeed60(candidate.cameraId, res.width, res.height)
+
+            resolveFpsCapabilities(
+                width = res.width,
+                height = res.height,
+                regularFpsRanges = regularPairs,
+                minFrameDurationNs = minDurationNs,
+                highSpeedFpsRangesForSize = highSpeedPairs,
+                hasCamcorderHighSpeed60 = camcorderHighSpeed60,
+            )
         }
+
+        val fpsByRes = capsByRes.mapValues { (_, caps) -> caps.map { it.fps } }
 
         return LensOption(
             type = type,
@@ -170,31 +229,126 @@ object CameraLensCatalog {
             supportedFpsByResolution = fpsByRes,
             fpsRanges = candidate.fpsRanges,
             wideZoomRatio = wideZoomRatio,
+            fpsCapabilitiesByResolution = capsByRes,
+            requiresSessionReconfigForFps = candidate.requiresSessionReconfigForFps,
         )
     }
 
-    private fun supportedFpsForSize(
-        map: StreamConfigurationMap,
-        fpsRanges: List<Range<Int>>,
-        size: Size,
-    ): List<Int> {
-        val out = mutableListOf(30)
-        val has60Range = fpsRanges.any { it.upper >= 58 }
-        if (has60Range) {
-            val minDurationNs = try {
-                map.getOutputMinFrameDuration(MediaCodec::class.java, size)
+    private fun queryMinFrameDurationNs(map: StreamConfigurationMap, size: Size): Long {
+        val candidates = listOf(
+            MediaCodec::class.java,
+            MediaRecorder::class.java,
+            SurfaceTexture::class.java,
+        )
+        var bestPositive = Long.MAX_VALUE
+        for (klass in candidates) {
+            val dur = try {
+                map.getOutputMinFrameDuration(klass, size)
             } catch (_: Exception) {
                 0L
             }
-            if (minDurationNs == 0L || minDurationNs <= FPS_60_MAX_FRAME_DURATION_NS) {
-                out.add(60)
+            if (dur > 0L && dur < bestPositive) {
+                bestPositive = dur
             }
+        }
+        return if (bestPositive == Long.MAX_VALUE) 0L else bestPositive
+    }
+
+    private fun queryHighSpeedRangesForSize(candidate: Candidate, size: Size): List<FpsPair> {
+        if (!candidate.supportsConstrainedHighSpeed) return emptyList()
+        return try {
+            val hsSizes = candidate.map.highSpeedVideoSizes ?: return emptyList()
+            if (hsSizes.none { it.width == size.width && it.height == size.height }) {
+                return emptyList()
+            }
+            candidate.map.getHighSpeedVideoFpsRangesFor(size)
+                ?.map { FpsPair(it.lower, it.upper) }
+                ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun hasCamcorderHighSpeed60(cameraId: String, width: Int, height: Int): Boolean {
+        val idInt = cameraId.toIntOrNull() ?: return false
+        val quality = when {
+            width == 1920 && height == 1080 -> CamcorderProfile.QUALITY_HIGH_SPEED_1080P
+            width == 1280 && height == 720 -> CamcorderProfile.QUALITY_HIGH_SPEED_720P
+            else -> return false
+        }
+        return try {
+            if (!CamcorderProfile.hasProfile(idInt, quality)) return false
+            val profile = CamcorderProfile.get(idInt, quality)
+            profile != null &&
+                profile.videoFrameWidth == width &&
+                profile.videoFrameHeight == height &&
+                profile.videoFrameRate >= 60
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Pure-Kotlin 30/60fps capability resolver (unit-tested on JVM).
+     *
+     * Resolution priority for 60fps:
+     * 1. Regular AE FPS range includes 60fps AND minFrameDuration <= 18ms (or 0) -> REGULAR.
+     * 2. Constrained High-Speed Video supports this exact size at 60fps -> HIGH_SPEED.
+     * 3. Regular AE FPS range includes 60fps at <= 1080p even when minFrameDuration conservatively
+     *    reports 33ms (common on Xiaomi / MediaTek HALs) -> REGULAR.
+     * 4. CamcorderProfile QUALITY_HIGH_SPEED_1080P/720P reports >= 60fps -> REGULAR fallback.
+     */
+    internal fun resolveFpsCapabilities(
+        width: Int,
+        height: Int,
+        regularFpsRanges: List<FpsPair>,
+        minFrameDurationNs: Long,
+        highSpeedFpsRangesForSize: List<FpsPair>,
+        hasCamcorderHighSpeed60: Boolean,
+    ): List<FpsCapability> {
+        val best30 = selectBestFpsPair(regularFpsRanges, 30)
+        val out = mutableListOf(
+            FpsCapability(
+                fps = 30,
+                minFps = best30.lower,
+                maxFps = best30.upper,
+                mode = FpsStreamMode.REGULAR,
+            ),
+        )
+
+        val regular60Candidates = regularFpsRanges.filter { it.upper >= 58 }
+        val highSpeed60Candidates = highSpeedFpsRangesForSize.filter { it.upper >= 58 }
+        val minDurationAllows60 = minFrameDurationNs == 0L || minFrameDurationNs <= FPS_60_MAX_FRAME_DURATION_NS
+        val isStandardVideoSize = width <= 1920 && height <= 1080
+
+        val cap60 = when {
+            regular60Candidates.isNotEmpty() && minDurationAllows60 -> {
+                val chosen = selectBestFpsPair(regular60Candidates, 60)
+                FpsCapability(60, chosen.lower, chosen.upper, FpsStreamMode.REGULAR)
+            }
+            highSpeed60Candidates.isNotEmpty() -> {
+                val chosen = selectBestFpsPair(highSpeed60Candidates, 60)
+                FpsCapability(60, chosen.lower, chosen.upper, FpsStreamMode.HIGH_SPEED)
+            }
+            regular60Candidates.isNotEmpty() && isStandardVideoSize -> {
+                val chosen = selectBestFpsPair(regular60Candidates, 60)
+                FpsCapability(60, chosen.lower, chosen.upper, FpsStreamMode.REGULAR)
+            }
+            hasCamcorderHighSpeed60 && isStandardVideoSize -> {
+                FpsCapability(60, 60, 60, FpsStreamMode.REGULAR)
+            }
+            else -> null
+        }
+
+        if (cap60 != null) {
+            out.add(cap60)
         }
         return out
     }
 
-    fun selectBestFpsRange(ranges: List<Range<Int>>, targetFps: Int): Range<Int> {
-        if (ranges.isEmpty()) return Range(targetFps, targetFps)
+    internal fun selectBestFpsPair(ranges: List<FpsPair>, targetFps: Int): FpsPair {
+        if (ranges.isEmpty()) return FpsPair(targetFps, targetFps)
 
         // Prefer fixed [target, target] for steady low-latency webcam cadence.
         ranges.firstOrNull { it.lower == targetFps && it.upper == targetFps }?.let { return it }
@@ -204,11 +358,16 @@ object CameraLensCatalog {
             .maxByOrNull { it.lower }
             ?.let { return it }
 
-        // Next prefer ranges containing targetFps.
+        // Next prefer ranges containing targetFps with narrowest span.
         ranges.filter { targetFps in it.lower..it.upper }
             .minByOrNull { it.upper - it.lower }
             ?.let { return it }
 
-        return ranges.minByOrNull { abs(it.upper - targetFps) } ?: Range(30, 30)
+        return ranges.minByOrNull { abs(it.upper - targetFps) } ?: FpsPair(30, 30)
+    }
+
+    fun selectBestFpsRange(ranges: List<Range<Int>>, targetFps: Int): Range<Int> {
+        val pair = selectBestFpsPair(ranges.map { FpsPair(it.lower, it.upper) }, targetFps)
+        return Range(pair.lower, pair.upper)
     }
 }

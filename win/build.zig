@@ -62,6 +62,9 @@ pub fn build(b: *std.Build) void {
             "-Wextra",
         },
     });
+    cli_mod.addWin32ResourceFile(.{
+        .file = b.path("src/yoricamera.rc"),
+    });
     cli_mod.linkSystemLibrary("ole32", .{});
     cli_mod.linkSystemLibrary("oleaut32", .{});
     cli_mod.linkSystemLibrary("advapi32", .{});

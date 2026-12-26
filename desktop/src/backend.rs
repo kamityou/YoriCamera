@@ -132,6 +132,18 @@ impl BackendRunner {
         let mut cmd = Command::new(&bin);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
+        if let Ok(managed_dir) = crate::adb::managed_platform_tools_dir()
+            && managed_dir.is_dir()
+        {
+            let mut paths = vec![managed_dir];
+            if let Some(existing) = std::env::var_os("PATH") {
+                paths.extend(std::env::split_paths(&existing));
+            }
+            if let Ok(joined) = std::env::join_paths(paths) {
+                cmd.env("PATH", joined);
+            }
+        }
+
         #[cfg(target_os = "windows")]
         {
             cmd.creation_flags(CREATE_NO_WINDOW);

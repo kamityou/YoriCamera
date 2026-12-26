@@ -7,6 +7,7 @@ const adb = @import("adb.zig");
 const v4l2 = @import("v4l2.zig");
 const canvas = @import("canvas.zig");
 const decoder_mod = @import("decoder.zig");
+const standby = @import("standby.zig");
 
 const Io = std.Io;
 const net = Io.net;
@@ -105,6 +106,13 @@ pub fn main(init: std.process.Init) !u8 {
         },
     );
 
+    var standby_cache = standby.StandbyCache.init(gpa);
+    defer standby_cache.deinit();
+
+    // Immediately publish a YoriCamera standby frame so OBS/Discord see YoriCamera
+    // cleanly even before a smartphone is plugged in.
+    publishStandbyFrame(&v4l2_dev, preview_srv, &standby_cache);
+
     var backoff_ms: i64 = 1000;
     var waiting_app_logged = false;
     var adb_err_logged = false;
@@ -118,7 +126,7 @@ pub fn main(init: std.process.Init) !u8 {
                     emitStatusSimple(stdout, cfg.status_json, "waiting_device", "adb not found or failed");
                     adb_err_logged = true;
                 }
-                sleepInterruptible(io, backoff_ms);
+                sleepInterruptibleWithStandby(io, backoff_ms, &v4l2_dev, preview_srv, &standby_cache);
                 backoff_ms = @min(backoff_ms + 500, 3000);
                 continue;
             };
@@ -144,7 +152,7 @@ pub fn main(init: std.process.Init) !u8 {
                         adb_err_logged = true;
                     }
                     waiting_app_logged = false;
-                    sleepInterruptible(io, backoff_ms);
+                    sleepInterruptibleWithStandby(io, backoff_ms, &v4l2_dev, preview_srv, &standby_cache);
                     backoff_ms = @min(backoff_ms + 500, 3000);
                     continue;
                 },
@@ -163,7 +171,7 @@ pub fn main(init: std.process.Init) !u8 {
                 logf(stderr, "yoricamera: TCP connect 127.0.0.1:{d} failed ({s}); retrying...\n", .{ cfg.port, @errorName(err) });
                 conn_err_logged = true;
             }
-            sleepInterruptible(io, backoff_ms);
+            sleepInterruptibleWithStandby(io, backoff_ms, &v4l2_dev, preview_srv, &standby_cache);
             backoff_ms = @min(backoff_ms + 500, 3000);
             continue;
         };
@@ -193,7 +201,7 @@ pub fn main(init: std.process.Init) !u8 {
                     emitStatusSimple(stdout, cfg.status_json, "waiting_app", "waiting for YoriCamera app");
                     waiting_app_logged = true;
                 }
-                sleepInterruptible(io, 1000);
+                sleepInterruptibleWithStandby(io, 1000, &v4l2_dev, preview_srv, &standby_cache);
             },
             .disconnected, .protocol_error, .decode_error, .v4l2_error => {
                 waiting_app_logged = false;
@@ -203,7 +211,7 @@ pub fn main(init: std.process.Init) !u8 {
                     backoff_ms,
                 });
                 emitStatusSimple(stdout, cfg.status_json, "waiting_app", @tagName(session.outcome));
-                sleepInterruptible(io, backoff_ms);
+                sleepInterruptibleWithStandby(io, backoff_ms, &v4l2_dev, preview_srv, &standby_cache);
                 backoff_ms = @min(backoff_ms + 500, 3000);
             },
             .stopped => break,
@@ -452,12 +460,40 @@ fn runSession(
     return .{ .outcome = .stopped, .frames_written = frame_ctx.frames_written };
 }
 
-fn sleepInterruptible(io: Io, total_ms: i64) void {
+fn publishStandbyFrame(
+    v4l2_dev: *v4l2.Device,
+    preview_srv: ?*anyopaque,
+    standby_cache: *standby.StandbyCache,
+) void {
+    const req_w: u32 = if (v4l2_dev.width >= 2) v4l2_dev.width else 1920;
+    const req_h: u32 = if (v4l2_dev.height >= 2) v4l2_dev.height else 1080;
+    const target = v4l2_dev.negotiateFormat(req_w, req_h) catch return;
+    const frame = standby_cache.getFrame(target.width, target.height) catch return;
+    v4l2_dev.writeRawFrame(frame) catch {};
+    if (preview_srv) |srv| {
+        c.yc_preview_publish_i420(srv, frame.ptr, target.width, target.height, 0);
+    }
+}
+
+fn sleepInterruptibleWithStandby(
+    io: Io,
+    total_ms: i64,
+    v4l2_dev: *v4l2.Device,
+    preview_srv: ?*anyopaque,
+    standby_cache: *standby.StandbyCache,
+) void {
+    publishStandbyFrame(v4l2_dev, preview_srv, standby_cache);
     var remaining = total_ms;
+    var since_frame: i64 = 0;
     while (remaining > 0 and c.yc_should_stop() == 0) {
         const step = @min(remaining, 100);
         io.sleep(Io.Duration.fromMilliseconds(step), .awake) catch {};
         remaining -= step;
+        since_frame += step;
+        if (since_frame >= 500 and c.yc_should_stop() == 0) {
+            publishStandbyFrame(v4l2_dev, preview_srv, standby_cache);
+            since_frame = 0;
+        }
     }
 }
 
@@ -514,4 +550,5 @@ test {
     _ = v4l2;
     _ = canvas;
     _ = decoder_mod;
+    _ = standby;
 }

@@ -71,26 +71,43 @@ class H264SurfaceEncoder(
     }
 
     private fun configureWithLowLatency(mediaCodec: MediaCodec) {
-        val format = createBaseFormat(includeLatencyKey = true)
-        try {
-            mediaCodec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        } catch (e: Exception) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Log.w(TAG, "Encoder rejected KEY_LATENCY=0; retrying without KEY_LATENCY", e)
-                val fallback = createBaseFormat(includeLatencyKey = false)
-                mediaCodec.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            } else {
-                throw e
+        val attempts = listOf(
+            Pair(true, true),
+            Pair(false, true),
+            Pair(false, false),
+        )
+        var lastError: Exception? = null
+        for ((includeLatencyKey, includeOperatingRate) in attempts) {
+            val format = createBaseFormat(
+                includeLatencyKey = includeLatencyKey,
+                includeOperatingRate = includeOperatingRate,
+            )
+            try {
+                mediaCodec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                return
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(
+                    TAG,
+                    "Encoder configure rejected (latency=$includeLatencyKey, opRate=$includeOperatingRate): ${e.message}",
+                )
             }
         }
+        throw lastError ?: IllegalStateException("MediaCodec configure failed")
     }
 
-    private fun createBaseFormat(includeLatencyKey: Boolean): MediaFormat {
+    private fun createBaseFormat(
+        includeLatencyKey: Boolean,
+        includeOperatingRate: Boolean,
+    ): MediaFormat {
         return MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            if (includeOperatingRate && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                setInteger(MediaFormat.KEY_OPERATING_RATE, maxOf(fps, 60))
+            }
             if (includeLatencyKey && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 setInteger(MediaFormat.KEY_LATENCY, 0)
             }

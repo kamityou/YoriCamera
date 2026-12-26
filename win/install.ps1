@@ -1,6 +1,7 @@
 #Requires -RunAsAdministrator
 param(
-    [string]$InstallDir = "C:\Program Files\YoriCamera"
+    [string]$InstallDir = "C:\Program Files\YoriCamera",
+    [switch]$Relaunch
 )
 
 $ErrorActionPreference = "Stop"
@@ -52,6 +53,7 @@ if (Test-Path $GuiDst) {
         $Sc = $Wsh.CreateShortcut($ShortcutPath)
         $Sc.TargetPath = $GuiDst
         $Sc.WorkingDirectory = $InstallDir
+        $Sc.IconLocation = "$GuiDst,0"
         $Sc.Description = "YoriCamera Android USB Webcam"
         $Sc.Save()
         Write-Host "[YoriCamera] Created Start Menu shortcut: $ShortcutPath"
@@ -70,3 +72,6 @@ if ($Entries -notcontains $InstallDir) {
 }
 
 Write-Host "[YoriCamera] Installation complete! Launch 'YoriCamera' from Start Menu or run: yoricamera"
+if ($Relaunch -and (Test-Path $GuiDst)) {
+    Start-Process -FilePath "explorer.exe" -ArgumentList "`"$GuiDst`""
+}

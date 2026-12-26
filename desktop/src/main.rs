@@ -7,6 +7,7 @@ mod ctrl;
 mod preview;
 mod theme;
 mod tray;
+mod updater;
 
 use crate::adb::AdbDevice;
 use crate::backend::{BackendEvent, BackendLaunchParams, BackendRunner, BackendState};
@@ -14,6 +15,7 @@ use crate::config::AppConfig;
 use crate::ctrl::{AndroidCameraState, ControlClient, ControlEvent, ControlSetCommand};
 use crate::preview::{PreviewReceiver, SharedPreview};
 use crate::tray::{SystemTray, TrayAction};
+use crate::updater::{ApplyOutcome, UpdateInfo};
 
 use iced::widget::image::Handle;
 use iced::widget::{
@@ -49,6 +51,10 @@ enum Message {
     SelectDevice(AdbDevice),
     ToggleStreaming,
     LaunchPhoneApp,
+    AutoInstallAdb,
+    CheckUpdates,
+    ApplyPcUpdate,
+    ApplyAndroidUpdate,
     SetLens(String),
     SetResolution(String),
     SetFps(u32),
@@ -56,7 +62,16 @@ enum Message {
     SetCanvasPreset(u32, u32),
     ToggleAutoStart(bool),
     ToggleMinimizeToTray(bool),
+    ToggleAutoCheckUpdates(bool),
     QuitApp,
+}
+
+#[derive(Debug, Clone)]
+enum BgEvent {
+    AdbInstallDone(Result<String, String>),
+    UpdateChecked(Result<Option<UpdateInfo>, String>, bool),
+    PcUpdateDone(Result<ApplyOutcome, String>),
+    AndroidUpdateDone(Result<String, String>),
 }
 
 struct YoriDesktopApp {
@@ -86,12 +101,23 @@ struct YoriDesktopApp {
     shared_preview: Arc<SharedPreview>,
     preview_receiver: Option<PreviewReceiver>,
     preview_handle: Option<Handle>,
+    standby_logo_handle: Handle,
     preview_dims: Option<(u32, u32)>,
     last_preview_seq: u64,
 
     // System tray
     tray: SystemTray,
     tray_rx: Receiver<TrayAction>,
+
+    // Background jobs (ADB auto-setup & GitHub updater)
+    bg_tx: Sender<BgEvent>,
+    bg_rx: Receiver<BgEvent>,
+    adb_installing: bool,
+    adb_install_msg: Option<String>,
+    update_checking: bool,
+    update_applying: bool,
+    available_update: Option<UpdateInfo>,
+    update_status: Option<String>,
 
     // Diagnostics
     last_log: Option<String>,
@@ -103,8 +129,11 @@ impl YoriDesktopApp {
         let (backend_tx, backend_rx) = mpsc::channel();
         let (ctrl_tx, ctrl_rx) = mpsc::channel();
         let (tray_tx, tray_rx) = mpsc::channel();
+        let (bg_tx, bg_rx) = mpsc::channel();
 
         let tray = SystemTray::spawn(tray_tx);
+        let standby_logo_handle = Handle::from_rgba(128, 128, tray::generate_icon_rgba(128));
+        let should_auto_check = config.auto_check_updates;
 
         let mut app = Self {
             config,
@@ -125,15 +154,42 @@ impl YoriDesktopApp {
             shared_preview: Arc::new(SharedPreview::default()),
             preview_receiver: None,
             preview_handle: None,
+            standby_logo_handle,
             preview_dims: None,
             last_preview_seq: 0,
             tray,
             tray_rx,
+            bg_tx,
+            bg_rx,
+            adb_installing: false,
+            adb_install_msg: None,
+            update_checking: false,
+            update_applying: false,
+            available_update: None,
+            update_status: None,
             last_log: None,
         };
 
         app.poll_devices();
+        if should_auto_check {
+            app.spawn_update_check(true);
+        }
         (app, Task::none())
+    }
+
+    fn spawn_update_check(&mut self, silent: bool) {
+        if self.update_checking || self.update_applying {
+            return;
+        }
+        self.update_checking = true;
+        if !silent {
+            self.update_status = Some("更新を確認中...".to_string());
+        }
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let res = updater::check_for_updates(true);
+            let _ = tx.send(BgEvent::UpdateChecked(res, silent));
+        });
     }
 
     fn title(&self) -> String {
@@ -370,7 +426,71 @@ impl YoriDesktopApp {
                         Some(Handle::from_rgba(frame.width, frame.height, frame.rgba));
                 }
 
-                // 5. Periodic USB ADB device polling (every 2 seconds)
+                // 5. Drain background ADB install & GitHub updater events
+                while let Ok(ev) = self.bg_rx.try_recv() {
+                    match ev {
+                        BgEvent::AdbInstallDone(res) => {
+                            self.adb_installing = false;
+                            match res {
+                                Ok(msg) => {
+                                    self.adb_error = None;
+                                    self.adb_install_msg = Some(msg);
+                                    self.poll_devices();
+                                }
+                                Err(err) => {
+                                    self.adb_install_msg = Some(format!("導入失敗: {err}"));
+                                }
+                            }
+                        }
+                        BgEvent::UpdateChecked(res, silent) => {
+                            self.update_checking = false;
+                            match res {
+                                Ok(Some(info)) => {
+                                    self.update_status =
+                                        Some(format!("新しいバージョン {} が利用可能です", info.tag));
+                                    self.available_update = Some(info);
+                                }
+                                Ok(None) => {
+                                    self.available_update = None;
+                                    if !silent {
+                                        self.update_status = Some("最新バージョンです".to_string());
+                                    }
+                                }
+                                Err(err) => {
+                                    if !silent {
+                                        self.update_status = Some(err);
+                                    }
+                                }
+                            }
+                        }
+                        BgEvent::PcUpdateDone(res) => {
+                            self.update_applying = false;
+                            match res {
+                                Ok(ApplyOutcome::InstallerLaunched) => {
+                                    self.stop_streaming(true);
+                                    return iced::exit();
+                                }
+                                Ok(ApplyOutcome::UpdatedRestartRequired(msg)) => {
+                                    self.update_status = Some(msg);
+                                }
+                                Err(err) => {
+                                    self.update_status = Some(format!("更新失敗: {err}"));
+                                }
+                            }
+                        }
+                        BgEvent::AndroidUpdateDone(res) => {
+                            self.update_applying = false;
+                            match res {
+                                Ok(msg) => self.update_status = Some(msg),
+                                Err(err) => {
+                                    self.update_status = Some(format!("APK 更新失敗: {err}"));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 6. Periodic USB ADB device polling (every 2 seconds)
                 if self.last_device_poll.elapsed() >= Duration::from_secs(2) {
                     self.poll_devices();
                 }
@@ -425,6 +545,65 @@ impl YoriDesktopApp {
                 Task::none()
             }
 
+            Message::AutoInstallAdb => {
+                if !self.adb_installing {
+                    self.adb_installing = true;
+                    self.adb_install_msg =
+                        Some("Google 公式 Platform-Tools をダウンロード中...".to_string());
+                    let tx = self.bg_tx.clone();
+                    std::thread::spawn(move || {
+                        let res = adb::auto_install_platform_tools().map(|p| {
+                            format!("ADB を自動セットアップしました ({})", p.display())
+                        });
+                        let _ = tx.send(BgEvent::AdbInstallDone(res));
+                    });
+                }
+                Task::none()
+            }
+
+            Message::CheckUpdates => {
+                self.spawn_update_check(false);
+                Task::none()
+            }
+
+            Message::ApplyPcUpdate => {
+                if !self.update_applying
+                    && let Some(info) = self.available_update.clone()
+                {
+                    self.stop_streaming(true);
+                    self.update_applying = true;
+                    self.update_status =
+                        Some(format!("{} をダウンロード・検証中...", info.tag));
+                    let tx = self.bg_tx.clone();
+                    std::thread::spawn(move || {
+                        let res = updater::apply_pc_update(&info);
+                        let _ = tx.send(BgEvent::PcUpdateDone(res));
+                    });
+                }
+                Task::none()
+            }
+
+            Message::ApplyAndroidUpdate => {
+                if !self.update_applying
+                    && let Some(info) = self.available_update.clone()
+                {
+                    let serial = self
+                        .selected_device
+                        .as_ref()
+                        .filter(|d| d.is_ready())
+                        .map(|d| d.serial.clone());
+                    self.update_applying = true;
+                    self.update_status =
+                        Some(format!("スマホへ {} の APK をインストール中...", info.tag));
+                    let tx = self.bg_tx.clone();
+                    std::thread::spawn(move || {
+                        let res = updater::apply_android_apk_update(&info, serial.as_deref());
+                        let _ = tx.send(BgEvent::AndroidUpdateDone(res));
+                    });
+                }
+                Task::none()
+            }
+
             Message::SetLens(lens) => {
                 if let Some(ref ctrl) = self.ctrl_client {
                     ctrl.send(ControlSetCommand::lens(lens));
@@ -474,6 +653,12 @@ impl YoriDesktopApp {
 
             Message::ToggleMinimizeToTray(enabled) => {
                 self.config.minimize_to_tray = enabled;
+                self.config.save();
+                Task::none()
+            }
+
+            Message::ToggleAutoCheckUpdates(enabled) => {
+                self.config.auto_check_updates = enabled;
                 self.config.save();
                 Task::none()
             }
@@ -575,10 +760,14 @@ impl YoriDesktopApp {
             };
 
             let mut empty_col = column![
+                image(self.standby_logo_handle.clone())
+                    .width(96)
+                    .height(96)
+                    .content_fit(ContentFit::Contain),
                 text(empty_title).size(18).color(theme::TEXT_PRIMARY),
                 text(empty_hint).size(13).color(theme::TEXT_MUTED),
             ]
-            .spacing(8)
+            .spacing(12)
             .align_x(Alignment::Center);
 
             if matches!(self.backend_state, BackendState::WaitingApp(_))
@@ -629,7 +818,9 @@ impl YoriDesktopApp {
         let header = row![
             text("YoriCamera").size(18).color(theme::TEXT_PRIMARY),
             space::horizontal(),
-            text("v0.2").size(12).color(theme::TEXT_MUTED),
+            text(format!("v{}", updater::CURRENT_VERSION))
+                .size(12)
+                .color(theme::TEXT_MUTED),
         ]
         .align_y(Alignment::Center);
 
@@ -710,16 +901,108 @@ impl YoriDesktopApp {
                     .on_toggle(Message::ToggleMinimizeToTray)
                     .text_size(13)
                     .style(theme::sleek_toggler),
+            )
+            .push(
+                toggler(self.config.auto_check_updates)
+                    .label("起動時に更新を確認")
+                    .on_toggle(Message::ToggleAutoCheckUpdates)
+                    .text_size(13)
+                    .style(theme::sleek_toggler),
             );
+
+        // Update section
+        let check_label = if self.update_checking {
+            "確認中..."
+        } else {
+            "更新を確認"
+        };
+        let mut check_btn = button(text(check_label).size(11))
+            .padding([3, 8])
+            .style(theme::subtle_button);
+        if !self.update_checking && !self.update_applying {
+            check_btn = check_btn.on_press(Message::CheckUpdates);
+        }
+
+        let mut update_col = column![
+            row![
+                text("アップデート").size(12).color(theme::TEXT_MUTED),
+                space::horizontal(),
+                check_btn,
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8);
+
+        if let Some(ref status) = self.update_status {
+            update_col = update_col.push(text(status).size(11).color(theme::TEXT_SECONDARY));
+        }
+
+        if let Some(ref info) = self.available_update {
+            if info.pc_asset.is_some() {
+                let mut apply_btn = button(
+                    container(text(format!("{} へアップデート", info.tag)).size(12))
+                        .width(Length::Fill)
+                        .center_x(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([8, 10])
+                .style(theme::primary_cta_button(false));
+                if !self.update_applying {
+                    apply_btn = apply_btn.on_press(Message::ApplyPcUpdate);
+                }
+                update_col = update_col.push(apply_btn);
+            }
+            if info.apk_asset.is_some()
+                && self.selected_device.as_ref().is_some_and(|d| d.is_ready())
+            {
+                let mut apk_btn = button(
+                    container(text("スマホアプリも更新 (USB)").size(12))
+                        .width(Length::Fill)
+                        .center_x(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([7, 10])
+                .style(theme::subtle_button);
+                if !self.update_applying {
+                    apk_btn = apk_btn.on_press(Message::ApplyAndroidUpdate);
+                }
+                update_col = update_col.push(apk_btn);
+            }
+        }
+
+        let mut device_section = column![device_header, device_picker].spacing(6);
+        if self.adb_error.is_some() {
+            let setup_label = if self.adb_installing {
+                "ADB をダウンロード中..."
+            } else {
+                "ADB を自動セットアップ"
+            };
+            let mut setup_btn = button(
+                container(text(setup_label).size(12))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([8, 10])
+            .style(theme::primary_cta_button(false));
+            if !self.adb_installing {
+                setup_btn = setup_btn.on_press(Message::AutoInstallAdb);
+            }
+            device_section = device_section.push(setup_btn);
+        }
+        if let Some(ref msg) = self.adb_install_msg {
+            device_section = device_section.push(text(msg).size(11).color(theme::TEXT_SECONDARY));
+        }
 
         let mut content = column![
             header,
-            column![device_header, device_picker].spacing(6),
+            device_section,
             main_cta,
             ctrl_section,
             settings_col,
+            update_col,
         ]
-        .spacing(18)
+        .spacing(16)
         .width(Length::Fill);
 
         if let Some(ref err) = self.adb_error {

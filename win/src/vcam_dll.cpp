@@ -12,6 +12,7 @@
 
 #include "mf_vcam_defs.h"
 #include "vcam_ipc.h"
+#include "standby_logo.h"
 
 static HMODULE g_hModule = NULL;
 static volatile LONG g_dllRefCount = 0;
@@ -80,37 +81,14 @@ static inline uint8_t clamp_u8(int v) {
     return (uint8_t)v;
 }
 
-// Fill Carbon Dark (#171A20) standby NV12 frame into strided output buffer
+// Fill YoriCamera branded standby NV12 frame into strided output buffer (cached)
 static void FillStandbyNV12(uint8_t* dst, LONG pitch, uint32_t w, uint32_t h) {
-    // Carbon Dark RGB(23, 26, 32) -> BT.709 limited: Y=38, U=131, V=126
-    const uint8_t yVal = 38;
-    const uint8_t uVal = 131;
-    const uint8_t vVal = 126;
-
-    for (uint32_t row = 0; row < h; ++row) {
-        memset(dst + (size_t)row * (size_t)pitch, yVal, w);
-    }
-    uint8_t* uvDst = dst + (size_t)h * (size_t)pitch;
-    for (uint32_t row = 0; row < h / 2; ++row) {
-        uint8_t* line = uvDst + (size_t)row * (size_t)pitch;
-        for (uint32_t x = 0; x + 1 < w; x += 2) {
-            line[x] = uVal;
-            line[x + 1] = vVal;
-        }
-    }
+    yori_standby::FillStandbyNV12(dst, pitch, w, h);
 }
 
-// Fill Carbon Dark (#171A20) standby RGB32 (BGRA) frame
+// Fill YoriCamera branded standby RGB32 (BGRA) frame (cached)
 static void FillStandbyRGB32(uint8_t* dst, LONG pitch, uint32_t w, uint32_t h) {
-    for (uint32_t row = 0; row < h; ++row) {
-        uint8_t* line = dst + (size_t)row * (size_t)pitch;
-        for (uint32_t x = 0; x < w; ++x) {
-            line[x * 4 + 0] = 32;  // B
-            line[x * 4 + 1] = 26;  // G
-            line[x * 4 + 2] = 23;  // R
-            line[x * 4 + 3] = 255; // A
-        }
-    }
+    yori_standby::FillStandbyRGB32(dst, pitch, w, h);
 }
 
 // Copy or aspect-preserving letterbox packed NV12 (srcW x srcH) into strided NV12 (dstW x dstH)
@@ -566,7 +544,7 @@ private:
                             AcquireSRWLockShared(&m_frameLock);
                             ULONGLONG now = GetTickCount64();
                             bool liveFresh = (m_frameBuf != NULL && m_frameW >= 2 && m_frameH >= 2 &&
-                                              (now - m_lastFrameTick) < 4000);
+                                              (now - m_lastFrameTick) < 1500);
                             if (liveFresh) {
                                 if (IsEqualGUID(subtype, MFVideoFormat_NV12)) {
                                     WriteNV12ToStrided(m_frameBuf, m_frameW, m_frameH, scanline, pitch, outW, outH);

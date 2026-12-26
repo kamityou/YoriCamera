@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
@@ -68,6 +69,8 @@ class YoriCameraPipeline(context: Context) {
     private var cameraDevice: CameraDevice? = null
     private var openCameraId: String? = null
     private var captureSession: CameraCaptureSession? = null
+    private var activeSessionMode: FpsStreamMode = FpsStreamMode.REGULAR
+    private var activeSessionFps: Int = 30
     @Volatile
     private var activeEncoder: H264SurfaceEncoder? = null
 
@@ -179,11 +182,14 @@ class YoriCameraPipeline(context: Context) {
             val nextRes = resolveResolutionForLens(lens, current.selectedResolution)
             val nextFps = resolveFpsForLens(lens, nextRes, current.selectedFps)
 
+            val nextCap = lens.capabilityFor(nextRes, nextFps)
+            val nextMode = nextCap?.mode ?: FpsStreamMode.REGULAR
             val sameCameraIdAndStreamParams =
                 prevLens != null &&
                     prevLens.cameraId == lens.cameraId &&
                     nextRes == current.selectedResolution &&
                     nextFps == current.selectedFps &&
+                    nextMode == activeSessionMode &&
                     captureSession != null &&
                     cameraDevice != null
 
@@ -201,7 +207,7 @@ class YoriCameraPipeline(context: Context) {
 
             if (sameCameraIdAndStreamParams) {
                 // Logical Back <-> Ultra-Wide zoom switch without dropping the H.264 stream!
-                applyRepeatingRequestLocked(cameraDevice!!, captureSession!!, lens, nextFps)
+                applyRepeatingRequestLocked(cameraDevice!!, captureSession!!, lens, nextRes, nextFps, activeSessionMode)
                 return@post
             }
 
@@ -251,10 +257,18 @@ class YoriCameraPipeline(context: Context) {
 
             val dev = cameraDevice
             val session = captureSession
-            if (isActive && hasPermission && dev != null && session != null && activeEncoder != null) {
+            val nextCap = lens.capabilityFor(current.selectedResolution, fps)
+            val nextMode = nextCap?.mode ?: FpsStreamMode.REGULAR
+            val canLiveSwitch = !lens.requiresSessionReconfigForFps &&
+                nextMode == activeSessionMode &&
+                activeSessionMode == FpsStreamMode.REGULAR &&
+                activeEncoder?.fps == fps
+
+            if (isActive && hasPermission && dev != null && session != null && activeEncoder != null && canLiveSwitch) {
                 // Live AE FPS range update — zero encoder teardown and zero black frame!
-                applyRepeatingRequestLocked(dev, session, lens, fps)
+                applyRepeatingRequestLocked(dev, session, lens, current.selectedResolution, fps, activeSessionMode)
             } else if (isActive && hasPermission) {
+                // Reconfigure session (+ sessionParameters / HIGH_SPEED / encoder operating rate) for true 60fps.
                 reconfigurePipelineLocked(forceCameraReopen = false, reuseEncoderIfSameSize = false)
             }
         }
@@ -468,6 +482,7 @@ class YoriCameraPipeline(context: Context) {
         lens: LensOption,
         expectedGen: Int,
         reuseExistingEncoder: Boolean = false,
+        forceRegularFallback: Boolean = false,
     ) {
         if (!isActive || expectedGen != generation) return
         val pSurface = previewSurface ?: return
@@ -477,6 +492,12 @@ class YoriCameraPipeline(context: Context) {
         val res = state.selectedResolution
         val fps = state.selectedFps
         val bitrate = state.selectedBitrate
+        val capability = lens.capabilityFor(res, fps)
+        val targetMode = if (forceRegularFallback) {
+            FpsStreamMode.REGULAR
+        } else {
+            capability?.mode ?: FpsStreamMode.REGULAR
+        }
 
         val existing = activeEncoder
         val encoder: H264SurfaceEncoder
@@ -484,6 +505,7 @@ class YoriCameraPipeline(context: Context) {
             existing != null &&
             existing.width == res.width &&
             existing.height == res.height &&
+            existing.fps == fps &&
             existing.inputSurface.isValid
 
         if (reusing) {
@@ -554,7 +576,9 @@ class YoriCameraPipeline(context: Context) {
                     return
                 }
                 captureSession = session
-                applyRepeatingRequestLocked(device, session, lens, fps)
+                activeSessionMode = targetMode
+                activeSessionFps = fps
+                applyRepeatingRequestLocked(device, session, lens, res, fps, targetMode)
                 updateUiState {
                     it.copy(isStreaming = true, isReconfiguring = false, errorMessage = null)
                 }
@@ -563,13 +587,34 @@ class YoriCameraPipeline(context: Context) {
             }
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
-                Log.e(TAG, "CameraCaptureSession configure failed for ${res.width}x${res.height}@${fps} (reusing=$reusing)")
+                Log.e(
+                    TAG,
+                    "CameraCaptureSession configure failed for ${res.width}x${res.height}@${fps} mode=$targetMode (reusing=$reusing)",
+                )
                 if (expectedGen == generation) {
+                    if (targetMode == FpsStreamMode.HIGH_SPEED && !forceRegularFallback) {
+                        Log.w(TAG, "HIGH_SPEED session failed; falling back to SESSION_REGULAR for ${res.label}@${fps}fps")
+                        teardownSessionOnlyLocked()
+                        startEncoderAndSessionLocked(
+                            device = device,
+                            lens = lens,
+                            expectedGen = expectedGen,
+                            reuseExistingEncoder = true,
+                            forceRegularFallback = true,
+                        )
+                        return
+                    }
                     if (reusing) {
                         // Some vendor HALs reject reusing an inputSurface across two different CameraDevices.
                         // Automatically fall back to recreating the encoder cleanly.
                         teardownSessionAndEncoderLocked()
-                        startEncoderAndSessionLocked(device, lens, expectedGen, reuseExistingEncoder = false)
+                        startEncoderAndSessionLocked(
+                            device = device,
+                            lens = lens,
+                            expectedGen = expectedGen,
+                            reuseExistingEncoder = false,
+                            forceRegularFallback = forceRegularFallback,
+                        )
                         return
                     }
                     teardownSessionAndEncoderLocked()
@@ -587,18 +632,51 @@ class YoriCameraPipeline(context: Context) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val outputs = targets.map { OutputConfiguration(it) }
+                val sessionType = if (targetMode == FpsStreamMode.HIGH_SPEED) {
+                    SessionConfiguration.SESSION_HIGH_SPEED
+                } else {
+                    SessionConfiguration.SESSION_REGULAR
+                }
                 val config = SessionConfiguration(
-                    SessionConfiguration.SESSION_REGULAR,
+                    sessionType,
                     outputs,
                     cameraExecutor,
                     sessionCallback,
                 )
+                // Always attach sessionParameters so Xiaomi/MediaTek/Qualcomm HALs unlock 60fps sensor mode.
+                try {
+                    config.sessionParameters = buildCaptureRequestBuilder(
+                        device = device,
+                        lens = lens,
+                        resolution = res,
+                        fps = fps,
+                        mode = targetMode,
+                        includeTargets = false,
+                    ).build()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to populate sessionParameters (continuing without): ${e.message}")
+                }
+                Log.i(TAG, "Creating Camera2 session: ${res.width}x${res.height}@${fps}fps mode=$targetMode")
                 device.createCaptureSession(config)
+            } else if (targetMode == FpsStreamMode.HIGH_SPEED) {
+                @Suppress("DEPRECATION")
+                device.createConstrainedHighSpeedCaptureSession(targets, sessionCallback, cameraHandler)
             } else {
                 @Suppress("DEPRECATION")
                 device.createCaptureSession(targets, sessionCallback, cameraHandler)
             }
         } catch (e: Exception) {
+            if (targetMode == FpsStreamMode.HIGH_SPEED && !forceRegularFallback) {
+                Log.w(TAG, "createCaptureSession(HIGH_SPEED) threw; falling back to REGULAR", e)
+                startEncoderAndSessionLocked(
+                    device = device,
+                    lens = lens,
+                    expectedGen = expectedGen,
+                    reuseExistingEncoder = true,
+                    forceRegularFallback = true,
+                )
+                return
+            }
             Log.e(TAG, "createCaptureSession threw exception", e)
             teardownSessionAndEncoderLocked()
             updateUiState {
@@ -611,34 +689,75 @@ class YoriCameraPipeline(context: Context) {
         }
     }
 
+    private fun buildCaptureRequestBuilder(
+        device: CameraDevice,
+        lens: LensOption,
+        resolution: ResolutionOption,
+        fps: Int,
+        mode: FpsStreamMode,
+        includeTargets: Boolean,
+    ): CaptureRequest.Builder {
+        val capability = lens.capabilityFor(resolution, fps)
+        val fpsRange = if (capability != null && capability.mode == mode) {
+            capability.toRange()
+        } else {
+            CameraLensCatalog.selectBestFpsRange(lens.fpsRanges, fps)
+        }
+
+        return device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+            if (includeTargets) {
+                previewSurface?.takeIf { it.isValid }?.let { addTarget(it) }
+                activeEncoder?.inputSurface?.takeIf { it.isValid }?.let { addTarget(it) }
+            }
+            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
+            // Explicitly disable EIS so Xiaomi/MediaTek HALs do not cap 60fps capture down to 30fps.
+            set(
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                (mode == FpsStreamMode.REGULAR || lens.wideZoomRatio != null)
+            ) {
+                set(CaptureRequest.CONTROL_ZOOM_RATIO, lens.wideZoomRatio ?: 1.0f)
+            }
+        }
+    }
+
     private fun applyRepeatingRequestLocked(
         device: CameraDevice,
         session: CameraCaptureSession,
         lens: LensOption,
+        resolution: ResolutionOption,
         fps: Int,
+        mode: FpsStreamMode,
     ) {
         val pSurface = previewSurface ?: return
         val encSurface = activeEncoder?.inputSurface ?: return
         if (!pSurface.isValid || !encSurface.isValid) return
 
         try {
-            val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                addTarget(pSurface)
-                addTarget(encSurface)
-                set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
-                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                set(
-                    CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                    CameraLensCatalog.selectBestFpsRange(lens.fpsRanges, fps),
-                )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    set(CaptureRequest.CONTROL_ZOOM_RATIO, lens.wideZoomRatio ?: 1.0f)
-                }
+            val request = buildCaptureRequestBuilder(
+                device = device,
+                lens = lens,
+                resolution = resolution,
+                fps = fps,
+                mode = mode,
+                includeTargets = true,
+            ).build()
+
+            if (mode == FpsStreamMode.HIGH_SPEED && session is CameraConstrainedHighSpeedCaptureSession) {
+                val burst = session.createHighSpeedRequestList(request)
+                session.setRepeatingBurst(burst, null, cameraHandler)
+                Log.i(TAG, "Started HIGH_SPEED repeating burst (${burst.size} reqs) @ ${fps}fps")
+            } else {
+                session.setRepeatingRequest(request, null, cameraHandler)
+                Log.i(TAG, "Started REGULAR repeating request @ ${fps}fps")
             }
-            session.setRepeatingRequest(builder.build(), null, cameraHandler)
         } catch (e: Exception) {
-            Log.e(TAG, "setRepeatingRequest failed", e)
+            Log.e(TAG, "setRepeatingRequest/Burst failed (mode=$mode)", e)
             updateUiState { it.copy(errorMessage = "プレビュー・配信の開始に失敗しました") }
         }
     }
