@@ -383,16 +383,20 @@ impl YoriDesktopApp {
                         BackendEvent::Log(line) => {
                             self.last_log = Some(line);
                         }
-                        BackendEvent::Exited(code) => {
+                        BackendEvent::Exited { code, signal } => {
                             if self.backend_runner.is_some() {
-                                let failed = code.is_some_and(|c| c != 0);
+                                let failed = signal.is_some() || code != Some(0);
                                 self.stop_streaming(failed);
-                                if let Some(c) = code
-                                    && c != 0
-                                {
+                                if failed {
                                     self.backend_state = BackendState::Error(
                                         self.last_log.clone().unwrap_or_else(|| {
-                                            format!("バックエンドが終了しました (code={c})")
+                                            if let Some(sig) = signal {
+                                                format!("バックエンドが異常終了しました (signal={sig})")
+                                            } else if let Some(c) = code {
+                                                format!("バックエンドが終了しました (code={c})")
+                                            } else {
+                                                "バックエンドが予期せず終了しました".to_string()
+                                            }
                                         }),
                                     );
                                 }

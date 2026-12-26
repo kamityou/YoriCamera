@@ -39,7 +39,7 @@ prepare() {
 build() {
   cd "${srcdir}/YoriCamera-${pkgver}/pc"
   export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-${srcdir}/zig-cache}"
-  zig build -Doptimize=ReleaseFast
+  zig build -Doptimize=ReleaseFast -Dcpu=baseline
 
   cd "${srcdir}/YoriCamera-${pkgver}/desktop"
   export RUSTUP_TOOLCHAIN=stable
@@ -50,7 +50,7 @@ build() {
 check() {
   cd "${srcdir}/YoriCamera-${pkgver}/pc"
   export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-${srcdir}/zig-cache}"
-  zig build test
+  zig build test -Dcpu=baseline
 
   cd "${srcdir}/YoriCamera-${pkgver}/desktop"
   export RUSTUP_TOOLCHAIN=stable

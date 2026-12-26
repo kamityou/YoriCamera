@@ -33,7 +33,10 @@ pub enum BackendState {
 pub enum BackendEvent {
     State(BackendState),
     Log(String),
-    Exited(Option<i32>),
+    Exited {
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -202,12 +205,19 @@ impl BackendRunner {
                         let _ = tx_out.send(BackendEvent::State(state));
                     }
                 }
-                let code = child_wait
+                let status = child_wait
                     .lock()
                     .ok()
-                    .and_then(|mut guard| guard.as_mut().and_then(|c| c.wait().ok()))
-                    .and_then(|st| st.code());
-                let _ = tx_out.send(BackendEvent::Exited(code));
+                    .and_then(|mut guard| guard.as_mut().and_then(|c| c.wait().ok()));
+                let code = status.as_ref().and_then(|st| st.code());
+                #[cfg(unix)]
+                let signal = {
+                    use std::os::unix::process::ExitStatusExt;
+                    status.as_ref().and_then(|st| st.signal())
+                };
+                #[cfg(not(unix))]
+                let signal = None;
+                let _ = tx_out.send(BackendEvent::Exited { code, signal });
             })
         });
 

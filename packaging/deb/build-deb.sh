@@ -80,11 +80,11 @@ if ! command -v dpkg-deb >/dev/null 2>&1; then
 fi
 
 if [ "$SKIP_BUILD" -eq 0 ]; then
-  echo "==> [1/3] Building Linux CLI (pc/) with Zig..."
+  echo "==> [1/3] Building Linux CLI (pc/) with Zig (baseline CPU)..."
   (
     cd "$REPO_DIR/pc"
-    zig build test
-    zig build -Doptimize=ReleaseFast
+    zig build test -Dcpu=baseline
+    zig build -Doptimize=ReleaseFast -Dcpu=baseline
   )
 
   echo "==> [2/3] Building Desktop GUI (desktop/) with Cargo..."
