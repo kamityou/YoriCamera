@@ -53,7 +53,11 @@
 ### 動作確認済み環境
 
 - **PC**: Windows 11 / Arch 系（CachyOS）/ Debian 13 (Trixie)
-- **Android**: Xiaomi 13T Pro（`23088PND5R` / MediaTek Dimensity 9200+ — 背面 `1080p 60fps`・広角 `0.6x`・前面カメラ・Windows 11 連携・更新確認すべて `v0.2.2` 実機確認済み）
+- **Android**:
+  - Xiaomi 13T Pro（`23088PND5R` / MediaTek Dimensity 9200+ — 背面 `1080p 60fps`・広角 `0.6x`・前面カメラ・Windows 11 連携・更新確認すべて `v0.2.2` 実機確認済み）
+  - moto g100 pro
+  - Xperia XZ1
+  - Pixel 10a
 
 ---
 
