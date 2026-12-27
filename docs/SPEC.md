@@ -14,7 +14,7 @@
 
 ## 2. スコープ構成（MVP 基盤 & 現行実装）
 
-### 実装済み機能（v0.2.3 時点）
+### 実装済み機能（v0.2.4 時点）
 - **Android アプリ（`android/`）**:
   - `Camera2` によるプレビュー表示および `MediaCodec`（H.264 / `video/avc`）へのゼロコピー Surface 入力
   - `LocalServerSocket("yoricamera_video")` での映像パケット配信および `LocalServerSocket("yoricamera_ctrl")` での双方向 NDJSON リモート制御（`docs/protocol.md` 準拠、接続元 UID 検証付き）

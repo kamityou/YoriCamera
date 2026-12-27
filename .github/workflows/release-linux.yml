@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional existing GitHub Release tag (e.g. v0.2.3) to attach built .deb packages to"
+        description: "Optional existing GitHub Release tag (e.g. v0.2.4) to attach built .deb packages to"
         required: false
         default: ""
 

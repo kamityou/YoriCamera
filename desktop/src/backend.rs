@@ -2,9 +2,11 @@ use serde::Deserialize;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -119,10 +121,28 @@ pub fn resolve_backend_binary() -> PathBuf {
     PathBuf::from(exe_name)
 }
 
+struct DoneGuard(Arc<AtomicBool>);
+
+impl Drop for DoneGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+fn join_bounded(handle: JoinHandle<()>, done: &AtomicBool, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while !done.load(Ordering::Acquire) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    if done.load(Ordering::Acquire) {
+        let _ = handle.join();
+    }
+}
+
 pub struct BackendRunner {
     child: Arc<Mutex<Option<Child>>>,
-    stdout_thread: Option<JoinHandle<()>>,
-    stderr_thread: Option<JoinHandle<()>>,
+    stdout_thread: Option<(JoinHandle<()>, Arc<AtomicBool>)>,
+    stderr_thread: Option<(JoinHandle<()>, Arc<AtomicBool>)>,
     preview_socket_path: Option<PathBuf>,
 }
 
@@ -134,6 +154,9 @@ impl BackendRunner {
         let bin = resolve_backend_binary();
         let mut cmd = Command::new(&bin);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        if std::env::var_os("ADB_MDNS").is_none() {
+            cmd.env("ADB_MDNS", "0");
+        }
 
         if let Ok(managed_dir) = crate::adb::managed_platform_tools_dir()
             && managed_dir.is_dir()
@@ -194,7 +217,10 @@ impl BackendRunner {
         let tx_out = event_tx.clone();
         let child_wait = Arc::clone(&child_arc);
         let stdout_thread = stdout.map(|out| {
-            thread::spawn(move || {
+            let done = Arc::new(AtomicBool::new(false));
+            let done_cl = Arc::clone(&done);
+            let h = thread::spawn(move || {
+                let _guard = DoneGuard(done_cl);
                 let reader = BufReader::new(out);
                 for line in reader.lines().map_while(Result::ok) {
                     let trimmed = line.trim();
@@ -218,12 +244,16 @@ impl BackendRunner {
                 #[cfg(not(unix))]
                 let signal = None;
                 let _ = tx_out.send(BackendEvent::Exited { code, signal });
-            })
+            });
+            (h, done)
         });
 
         let tx_err = event_tx;
         let stderr_thread = stderr.map(|err| {
-            thread::spawn(move || {
+            let done = Arc::new(AtomicBool::new(false));
+            let done_cl = Arc::clone(&done);
+            let h = thread::spawn(move || {
+                let _guard = DoneGuard(done_cl);
                 let reader = BufReader::new(err);
                 for line in reader.lines().map_while(Result::ok) {
                     let trimmed = line.trim();
@@ -231,7 +261,8 @@ impl BackendRunner {
                         let _ = tx_err.send(BackendEvent::Log(trimmed.to_string()));
                     }
                 }
-            })
+            });
+            (h, done)
         });
 
         Ok(Self {
@@ -264,11 +295,11 @@ impl BackendRunner {
             }
             *guard = None;
         }
-        if let Some(h) = self.stdout_thread.take() {
-            let _ = h.join();
+        if let Some((h, done)) = self.stdout_thread.take() {
+            join_bounded(h, &done, Duration::from_millis(800));
         }
-        if let Some(h) = self.stderr_thread.take() {
-            let _ = h.join();
+        if let Some((h, done)) = self.stderr_thread.take() {
+            join_bounded(h, &done, Duration::from_millis(800));
         }
         if let Some(ref p) = self.preview_socket_path {
             let _ = std::fs::remove_file(p);

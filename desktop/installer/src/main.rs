@@ -76,6 +76,7 @@ mod win_main {
     static INSTALL_RUNNING: AtomicBool = AtomicBool::new(false);
     static INSTALL_FINISHED: AtomicBool = AtomicBool::new(false);
     static INSTALL_OK: AtomicBool = AtomicBool::new(false);
+    static GUI_LAUNCHED: AtomicBool = AtomicBool::new(false);
 
     struct InstallOptions {
         install_dir: PathBuf,
@@ -646,7 +647,8 @@ mod win_main {
                 let id = wparam & 0xFFFF;
                 if id == ID_BTN_INSTALL {
                     if INSTALL_FINISHED.load(Ordering::SeqCst) {
-                        if INSTALL_OK.load(Ordering::SeqCst)
+                        if !GUI_LAUNCHED.swap(true, Ordering::SeqCst)
+                            && INSTALL_OK.load(Ordering::SeqCst)
                             && UI
                                 .get()
                                 .is_some_and(|u| is_checked(u.hwnd_chk_launch))

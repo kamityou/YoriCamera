@@ -167,8 +167,12 @@ pub fn resolve_adb_binary() -> PathBuf {
 }
 
 fn new_adb_cmd() -> Command {
-    #[allow(unused_mut)]
     let mut cmd = Command::new(resolve_adb_binary());
+    // YoriCamera is strictly USB-only; disable ADB wireless mDNS discovery unless the user
+    // explicitly configured `ADB_MDNS`, avoiding unnecessary Windows Firewall prompts.
+    if std::env::var_os("ADB_MDNS").is_none() {
+        cmd.env("ADB_MDNS", "0");
+    }
     #[cfg(target_os = "windows")]
     {
         cmd.creation_flags(CREATE_NO_WINDOW);

@@ -1,8 +1,8 @@
 1 ICON "../../assets/yoricamera.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,2,3,0
-PRODUCTVERSION 0,2,3,0
+FILEVERSION 0,2,4,0
+PRODUCTVERSION 0,2,4,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -15,11 +15,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "YoriCamera"
             VALUE "FileDescription", "YoriCamera Desktop"
-            VALUE "FileVersion", "0.2.3.0"
+            VALUE "FileVersion", "0.2.4.0"
             VALUE "InternalName", "yoricamera-gui"
             VALUE "OriginalFilename", "yoricamera-gui.exe"
             VALUE "ProductName", "YoriCamera"
-            VALUE "ProductVersion", "0.2.3"
+            VALUE "ProductVersion", "0.2.4"
         END
     END
     BLOCK "VarFileInfo"

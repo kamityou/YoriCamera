@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kamityou/YoriCamera/releases/latest">最新リリースをダウンロード（v0.2.3）</a>
+  <a href="https://github.com/kamityou/YoriCamera/releases/latest">最新リリースをダウンロード（v0.2.4）</a>
   ·
   <a href="docs/SPEC.md">仕様書</a>
   ·
@@ -43,7 +43,7 @@
 
 ## ダウンロード（最新版）
 
-[**GitHub Releases（最新版）**](https://github.com/kamityou/YoriCamera/releases/latest) から各環境向けの配布ファイルを取得できます（現行バージョン: **`v0.2.3`**）。
+[**GitHub Releases（最新版）**](https://github.com/kamityou/YoriCamera/releases/latest) から各環境向けの配布ファイルを取得できます（現行バージョン: **`v0.2.4`**）。
 
 | プラットフォーム | ファイル名 | 内容 |
 | --- | --- | --- |

@@ -70,6 +70,10 @@ impl PreviewReceiver {
         }
     }
 
+    pub fn signal_stop(&self) {
+        self.stop_flag.store(true, Ordering::Relaxed);
+    }
+
     pub fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::Relaxed);
         if let Some(h) = self.worker.take() {
@@ -97,7 +101,7 @@ fn run_preview_loop(
         #[cfg(unix)]
         let mut reader = {
             let Some(ref path) = linux_socket_path else {
-                thread::sleep(Duration::from_millis(200));
+                sleep_interruptible(&stop, 200);
                 continue;
             };
             match std::os::unix::net::UnixStream::connect(path) {
@@ -106,7 +110,7 @@ fn run_preview_loop(
                     stream
                 }
                 Err(_) => {
-                    thread::sleep(Duration::from_millis(150));
+                    sleep_interruptible(&stop, 150);
                     continue;
                 }
             }
@@ -121,7 +125,7 @@ fn run_preview_loop(
             {
                 Ok(file) => file,
                 Err(_) => {
-                    thread::sleep(Duration::from_millis(150));
+                    sleep_interruptible(&stop, 150);
                     continue;
                 }
             }
@@ -181,10 +185,20 @@ fn run_preview_loop(
             });
         }
 
-        thread::sleep(Duration::from_millis(120));
+        sleep_interruptible(&stop, 120);
     }
 }
 
+fn sleep_interruptible(stop: &AtomicBool, total_ms: u64) {
+    let mut rem = total_ms;
+    while rem > 0 && !stop.load(Ordering::Relaxed) {
+        let step = rem.min(20);
+        thread::sleep(Duration::from_millis(step));
+        rem -= step;
+    }
+}
+
+#[cfg(not(windows))]
 fn read_exact_interruptible<R: Read>(reader: &mut R, buf: &mut [u8], stop: &AtomicBool) -> bool {
     let mut off = 0;
     while off < buf.len() {
@@ -201,6 +215,47 @@ fn read_exact_interruptible<R: Read>(reader: &mut R, buf: &mut [u8], stop: &Atom
             {
                 continue;
             }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+#[cfg(windows)]
+fn read_exact_interruptible(file: &mut std::fs::File, buf: &mut [u8], stop: &AtomicBool) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+
+    let raw = file.as_raw_handle() as HANDLE;
+    let mut off = 0;
+    while off < buf.len() {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut avail: u32 = 0;
+        let ok = unsafe {
+            PeekNamedPipe(
+                raw,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut avail,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return false;
+        }
+        if avail == 0 {
+            thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        let to_read = (buf.len() - off).min(avail as usize);
+        match file.read(&mut buf[off..off + to_read]) {
+            Ok(0) => return false,
+            Ok(n) => off += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => return false,
         }
     }
@@ -322,5 +377,15 @@ mod tests {
         let (w, h, rgba) = nv12_to_preview_rgba(&nv12, 1920, 1080);
         assert_eq!((w, h), (960, 540));
         assert_eq!(rgba.len(), 960 * 540 * 4);
+    }
+
+    #[test]
+    fn preview_receiver_stops_promptly_when_idle() {
+        let shared = Arc::new(SharedPreview::default());
+        let mut rx = PreviewReceiver::start(None, shared);
+        thread::sleep(Duration::from_millis(30));
+        let start = Instant::now();
+        rx.stop();
+        assert!(start.elapsed() < Duration::from_millis(200));
     }
 }

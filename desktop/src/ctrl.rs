@@ -1,12 +1,12 @@
 use crate::adb;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct AndroidCameraState {
@@ -106,8 +106,17 @@ struct IncomingMessage {
     message: Option<String>,
 }
 
+struct DoneGuard(Arc<AtomicBool>);
+
+impl Drop for DoneGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 pub struct ControlClient {
     stop_flag: Arc<AtomicBool>,
+    done_flag: Arc<AtomicBool>,
     cmd_tx: Sender<ControlSetCommand>,
     worker: Option<JoinHandle<()>>,
 }
@@ -119,15 +128,19 @@ impl ControlClient {
         event_tx: Sender<ControlEvent>,
     ) -> Self {
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let done_flag = Arc::new(AtomicBool::new(false));
         let stop_clone = Arc::clone(&stop_flag);
+        let done_clone = Arc::clone(&done_flag);
         let (cmd_tx, cmd_rx) = mpsc::channel::<ControlSetCommand>();
 
         let worker = thread::spawn(move || {
+            let _done = DoneGuard(done_clone);
             run_control_loop(stop_clone, serial, ctrl_port, cmd_rx, event_tx);
         });
 
         Self {
             stop_flag,
+            done_flag,
             cmd_tx,
             worker: Some(worker),
         }
@@ -137,10 +150,22 @@ impl ControlClient {
         let _ = self.cmd_tx.send(cmd);
     }
 
-    pub fn stop(&mut self) {
+    pub fn signal_stop(&self) {
         self.stop_flag.store(true, Ordering::Relaxed);
+    }
+
+    pub fn stop(&mut self) {
+        self.stop_flag.store(true, Ordering::Release);
         if let Some(h) = self.worker.take() {
-            let _ = h.join();
+            let deadline = Instant::now() + Duration::from_millis(600);
+            while !self.done_flag.load(Ordering::Acquire) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            if self.done_flag.load(Ordering::Acquire) {
+                let _ = h.join();
+            }
+            // If `adb forward` is currently stalled, detach so the UI thread never freezes;
+            // the worker checks `stop_flag` immediately after the call returns and exits.
         }
     }
 }
@@ -163,9 +188,12 @@ fn run_control_loop(
             sleep_interruptible(&stop, 800);
             continue;
         }
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
 
-        let addr = format!("127.0.0.1:{ctrl_port}");
-        let Ok(stream) = TcpStream::connect(&addr) else {
+        let addr = SocketAddr::from(([127, 0, 0, 1], ctrl_port));
+        let Ok(stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else {
             sleep_interruptible(&stop, 800);
             continue;
         };
@@ -265,5 +293,16 @@ mod tests {
     fn serializes_set_command_cleanly() {
         let json = serde_json::to_string(&ControlSetCommand::lens("front")).unwrap();
         assert_eq!(json, r#"{"type":"set","lens":"front"}"#);
+    }
+
+    #[test]
+    fn control_client_stop_is_bounded_even_without_device() {
+        let (tx, _rx) = mpsc::channel();
+        let mut client =
+            ControlClient::start(Some("NON_EXISTENT_TEST_SERIAL".to_string()), 19346, tx);
+        thread::sleep(Duration::from_millis(30));
+        let start = Instant::now();
+        client.stop();
+        assert!(start.elapsed() < Duration::from_millis(900));
     }
 }

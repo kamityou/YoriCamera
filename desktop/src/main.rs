@@ -29,6 +29,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn main() -> iced::Result {
+    #[cfg(target_os = "windows")]
+    let _single_instance = match win_single_instance::acquire() {
+        Some(guard) => guard,
+        None => {
+            win_single_instance::focus_existing_window();
+            return Ok(());
+        }
+    };
+
     let win_icon = window::icon::from_rgba(tray::generate_icon_rgba(64), 64, 64).ok();
     iced::application(YoriDesktopApp::new, YoriDesktopApp::update, YoriDesktopApp::view)
         .title(YoriDesktopApp::title)
@@ -42,6 +51,109 @@ fn main() -> iced::Result {
             ..Default::default()
         })
         .run()
+}
+
+#[cfg(target_os = "windows")]
+mod win_single_instance {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{
+        BOOL, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, SW_RESTORE, SW_SHOW,
+        SetForegroundWindow, ShowWindow,
+    };
+
+    pub struct Guard(HANDLE);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    pub fn acquire() -> Option<Guard> {
+        let name: Vec<u16> = OsStr::new("Local\\YoriCameraGuiSingleInstance")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if handle.is_null() {
+            return Some(Guard(std::ptr::null_mut()));
+        }
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe {
+                CloseHandle(handle);
+            }
+            return None;
+        }
+        Some(Guard(handle))
+    }
+
+    pub fn focus_existing_window() {
+        unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let cur_pid = lparam as u32;
+            let mut pid: u32 = 0;
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut pid);
+            }
+            if pid == 0 || pid == cur_pid {
+                return 1;
+            }
+
+            let mut title_buf = [0u16; 128];
+            let title_len =
+                unsafe { GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32) };
+            if title_len <= 0 {
+                return 1;
+            }
+            let title = String::from_utf16_lossy(&title_buf[..title_len as usize]);
+            if title != "YoriCamera" && !title.starts_with("YoriCamera — ") {
+                return 1;
+            }
+
+            let proc_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if proc_handle.is_null() {
+                return 1;
+            }
+            let mut path_buf = [0u16; 512];
+            let mut path_len = path_buf.len() as u32;
+            let ok = unsafe {
+                QueryFullProcessImageNameW(proc_handle, 0, path_buf.as_mut_ptr(), &mut path_len)
+            };
+            unsafe {
+                CloseHandle(proc_handle);
+            }
+            if ok == 0 || path_len == 0 {
+                return 1;
+            }
+            let exe = String::from_utf16_lossy(&path_buf[..path_len as usize]).to_ascii_lowercase();
+            if !exe.ends_with("\\yoricamera-gui.exe") && exe != "yoricamera-gui.exe" {
+                return 1;
+            }
+
+            unsafe {
+                ShowWindow(hwnd, SW_SHOW);
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
+            }
+            0
+        }
+
+        unsafe {
+            EnumWindows(Some(enum_proc), std::process::id() as LPARAM);
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -285,15 +397,23 @@ impl YoriDesktopApp {
         if manual {
             self.user_manually_stopped = true;
         }
+        // Signal preview/control workers first, then stop the backend process so its
+        // named pipe / preview socket closes before joining reader threads.
+        if let Some(ref prev) = self.preview_receiver {
+            prev.signal_stop();
+        }
+        if let Some(ref ctrl) = self.ctrl_client {
+            ctrl.signal_stop();
+        }
+        if let Some(mut runner) = self.backend_runner.take() {
+            runner.stop();
+        }
         if let Some(mut ctrl) = self.ctrl_client.take() {
             ctrl.stop();
         }
         self.ctrl_connected = false;
         if let Some(mut prev) = self.preview_receiver.take() {
             prev.stop();
-        }
-        if let Some(mut runner) = self.backend_runner.take() {
-            runner.stop();
         }
         self.shared_preview.clear();
         self.preview_handle = None;
@@ -527,13 +647,20 @@ impl YoriDesktopApp {
             }
 
             Message::SelectDevice(dev) => {
+                let changed = self
+                    .selected_device
+                    .as_ref()
+                    .is_none_or(|cur| cur.serial != dev.serial);
                 self.config.preferred_serial = Some(dev.serial.clone());
                 self.config.save();
                 let was_running = self.is_running();
                 self.selected_device = Some(dev);
-                if was_running {
-                    self.stop_streaming(false);
-                    self.start_streaming();
+                if changed {
+                    self.android_state = AndroidCameraState::default();
+                    if was_running {
+                        self.stop_streaming(false);
+                        self.start_streaming();
+                    }
                 }
                 Task::none()
             }

@@ -76,6 +76,11 @@ extern "C" int32_t yori_win_global_init(void) {
     }
     SetConsoleCtrlHandler(YoriConsoleCtrlHandler, TRUE);
 
+    // Disable ADB wireless mDNS discovery (YoriCamera is USB-only) unless explicitly configured.
+    if (GetEnvironmentVariableW(L"ADB_MDNS", NULL, 0) == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND) {
+        SetEnvironmentVariableW(L"ADB_MDNS", L"0");
+    }
+
     WSADATA wsa = {};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
         return -1;
@@ -625,16 +630,67 @@ extern "C" int32_t yori_win_adb_forward(
     CreatePipe(&hRead, &hWrite, &sa, 0);
     if (hRead) SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
 
-    STARTUPINFOW si = {};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    si.hStdOutput = hWrite;
-    si.hStdError = hWrite;
-    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    STARTUPINFOEXW siex = {};
+    siex.StartupInfo.cb = sizeof(STARTUPINFOW);
+    siex.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
+    siex.StartupInfo.wShowWindow = SW_HIDE;
+
+    // Restrict inherited handles strictly to `hWrite` so yoricamera.exe's own stdout/stderr
+    // pipes (connected to the desktop GUI) can never leak into adb.exe or the adb daemon.
+    LPPROC_THREAD_ATTRIBUTE_LIST attrList = NULL;
+    SIZE_T attrSize = 0;
+    DWORD createFlags = CREATE_NO_WINDOW;
+    BOOL inheritHandles = FALSE;
+    HANDLE inheritList[1] = { hWrite };
+    if (hWrite) {
+        InitializeProcThreadAttributeList(NULL, 1, 0, &attrSize);
+        if (attrSize > 0) {
+            attrList = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attrSize);
+            if (attrList && InitializeProcThreadAttributeList(attrList, 1, 0, &attrSize)) {
+                if (UpdateProcThreadAttribute(
+                        attrList,
+                        0,
+                        PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                        inheritList,
+                        sizeof(inheritList),
+                        NULL,
+                        NULL)) {
+                    siex.StartupInfo.cb = sizeof(STARTUPINFOEXW);
+                    siex.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+                    siex.StartupInfo.hStdOutput = hWrite;
+                    siex.StartupInfo.hStdError = hWrite;
+                    siex.StartupInfo.hStdInput = NULL;
+                    siex.lpAttributeList = attrList;
+                    createFlags |= EXTENDED_STARTUPINFO_PRESENT;
+                    inheritHandles = TRUE;
+                } else {
+                    DeleteProcThreadAttributeList(attrList);
+                    free(attrList);
+                    attrList = NULL;
+                }
+            } else {
+                free(attrList);
+                attrList = NULL;
+            }
+        }
+    }
 
     PROCESS_INFORMATION pi = {};
-    BOOL ok = CreateProcessW(NULL, cmdLine, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    BOOL ok = CreateProcessW(
+        NULL,
+        cmdLine,
+        NULL,
+        NULL,
+        inheritHandles,
+        createFlags,
+        NULL,
+        NULL,
+        &siex.StartupInfo,
+        &pi);
+    if (attrList) {
+        DeleteProcThreadAttributeList(attrList);
+        free(attrList);
+    }
     if (hWrite) CloseHandle(hWrite);
 
     if (!ok) {
@@ -644,22 +700,57 @@ extern "C" int32_t yori_win_adb_forward(
         return -2;
     }
 
+    // Drain adb output without ever blocking past the 8s timeout (or stop signal).
     char outBuf[512] = {};
     size_t outLen = 0;
+    ULONGLONG startTick = GetTickCount64();
+    bool exited = false;
+    while (true) {
+        if (hRead) {
+            DWORD avail = 0;
+            while (PeekNamedPipe(hRead, NULL, 0, NULL, &avail, NULL) && avail > 0) {
+                if (outLen + 1 < sizeof(outBuf)) {
+                    DWORD toRead = (DWORD)(sizeof(outBuf) - 1 - outLen);
+                    if (avail < toRead) toRead = avail;
+                    DWORD got = 0;
+                    if (!ReadFile(hRead, outBuf + outLen, toRead, &got, NULL) || got == 0) break;
+                    outLen += got;
+                } else {
+                    char discard[256];
+                    DWORD toRead = avail < sizeof(discard) ? avail : (DWORD)sizeof(discard);
+                    DWORD got = 0;
+                    if (!ReadFile(hRead, discard, toRead, &got, NULL) || got == 0) break;
+                }
+            }
+        }
+        if (WaitForSingleObject(pi.hProcess, 25) == WAIT_OBJECT_0) {
+            exited = true;
+            break;
+        }
+        if (yori_win_stop_requested() || (GetTickCount64() - startTick) >= 8000) {
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 500);
+            break;
+        }
+    }
     if (hRead) {
-        DWORD got = 0;
+        DWORD avail = 0;
         while (outLen + 1 < sizeof(outBuf) &&
-               ReadFile(hRead, outBuf + outLen, (DWORD)(sizeof(outBuf) - 1 - outLen), &got, NULL) &&
-               got > 0) {
+               PeekNamedPipe(hRead, NULL, 0, NULL, &avail, NULL) && avail > 0) {
+            DWORD toRead = (DWORD)(sizeof(outBuf) - 1 - outLen);
+            if (avail < toRead) toRead = avail;
+            DWORD got = 0;
+            if (!ReadFile(hRead, outBuf + outLen, toRead, &got, NULL) || got == 0) break;
             outLen += got;
         }
         outBuf[outLen] = '\0';
         CloseHandle(hRead);
     }
 
-    WaitForSingleObject(pi.hProcess, 8000);
     DWORD exitCode = 1;
-    GetExitCodeProcess(pi.hProcess, &exitCode);
+    if (exited) {
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+    }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
 

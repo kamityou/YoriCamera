@@ -1,6 +1,6 @@
 # Maintainer: kamityou <145241295+kamityou@users.noreply.github.com>
 pkgname=yoricamera
-pkgver=0.2.3
+pkgver=0.2.4
 pkgrel=1
 pkgdesc='Use your Android smartphone as a low-latency USB (ADB) webcam without INTERNET permission'
 arch=('x86_64')
