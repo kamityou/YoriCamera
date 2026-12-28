@@ -305,3 +305,9 @@ install -Dm644 yoricamera.desktop ~/.local/share/applications/yoricamera.desktop
 - **対応外環境**: Windows 10（`MFCreateVirtualCamera` 非対応）、macOS、マイク音声転送、背景ぼかしは現時点で非対応です。
 - **Android APK の署名について**: `v0.2.3` 以降の配布 APK（`YoriCamera-vX.Y.Z-android.apk`）は正式リリース署名ビルド（`debuggable=false`）です。`v0.2.2` 以前のデバッグ署名版（`*-android-debug.apk`）が入っている端末へ初めて移行する場合は、一度旧アプリをアンインストールしてからインストールしてください。
 - **ライセンス**: 本体ソースコードは [MIT License](LICENSE) です。同梱・動的リンクするサードパーティ依存の詳細は [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) をご確認ください。
+
+---
+
+## 開発メモ
+
+本プロジェクトの設計・実装・ドキュメント作成には、AI コーディングツール **Google Antigravity**（モデル: **Neon** / **Helium**）を活用しています。動作確認および公開判断は開発者が行っています。
